@@ -227,6 +227,50 @@
   decaf decompiles the artifact, and the row is a network fallback. The
   check costs one request for each sources jar from another repository, and
   two when Maven Central holds another build.
+- An inner class with an empty file could be lost without a sign (#210).
+  Fernflower writes an empty file for a class that fails as a whole. decaf
+  took such a file of an inner class as a class that its engine wrote apart:
+  the file of the outer class did not hold it, and the family got no retry.
+  A family also ended its retries while a class had no file, and a held file
+  of an inner class went even when it held the only body of a class below
+  it. The row showed no missing class. Now an empty file of an inner class
+  keeps its family in the retries, as a stub does, and the retries go on
+  while a class has no file. A held file that holds the only body of such a
+  class stays; when no engine writes the class, that file goes out at the
+  end of the chain. `missing_classes` now also counts an inner class with an
+  empty engine file that no output file holds. Such a family gets a class
+  retry of each engine of the chain.
+- A class retry that timed out could lose the held file of an inner class
+  (#212). An engine that times out can stop before it writes each file.
+  decaf took a class with a held file and no file in such an output as a
+  class that the file of its outer class nests, so the held file went, and
+  the cut-off file of the outer class did not hold the class. Now, in the
+  output of an engine that timed out, the absence of a file does not show
+  that a file of the output nests the class, and the held file stays.
+- An unchecked file could replace a flagged file (#214). In a family that
+  waits, a file of the outer class from a later engine replaced each held
+  file that it nests when it was chosen over the held file of the outer
+  class. When that held file was a stub, an unchecked file replaced it, and
+  with it a flagged held file of an inner class, which #99 does not allow.
+  The report listed no flagged file. Now a held file goes only when the file
+  that decaf chooses in its place replaced it by the rule of one file, so a
+  flagged file of an inner class waits for a file that passes the check.
+- Three faults of the choice of files in a family that waits could keep a
+  flagged file or lose a class (#215, #216, #217). A class without a file
+  did not make each class below it a loss, so a flagged file stayed in place
+  of a clean file that loses fewer classes. A flagged file of a later engine
+  could end the retries of a class whose held file is clean, and the first
+  error of a replaced file stayed for the settle rule. A failed read of the
+  class entries, for example with too many open files, stayed for the whole
+  archive, so a held file of a class that is top-level for the JVM could go.
+  Now each class below a class without a file is a loss, only a held flagged
+  file ends the retries by its first error, and decaf reads the class
+  entries again after a failed read.
+- The check counts of a row could miss a file (#211). When the output of one
+  engine had two files with one key, for example the
+  `WEB-INF/classes/com/x/A.java` of a class and a shipped `com/x/A.java`,
+  both files went out, but the row kept the check of one of them. Now each
+  output file has its own check entry, so `check.checked` counts both.
 
 ### Security
 

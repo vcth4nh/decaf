@@ -33,6 +33,9 @@ decaf report out --memory            # ten JVMs with the largest memory peaks
   with `network fallback`.
 - **Failed:** the artifact could not be processed. The report groups failures
   by cause, such as an unreadable archive or an engine timeout.
+- Missing classes (`missing_classes`) are the top-level classes that no engine
+  wrote, and the inner classes for which an engine wrote an empty file and
+  that no output file holds.
 - A Maven artifact follows the same rules. The classes that its sources jar
   lacks are decompiled, and the ones that no engine wrote count as missing.
 - Skipped archives and merge collisions are recorded separately. Check

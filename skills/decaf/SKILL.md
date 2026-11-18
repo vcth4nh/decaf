@@ -128,7 +128,9 @@ Typical flow:
   also counts `package-info.java` files, so it can exceed `classes`. For Maven sources,
   `classes` counts the top-level classes of the binary too; `sources_gap` counts the classes
   that the sources jar lacks, the engines write them, and `missing_classes` counts the ones
-  that no engine wrote. A jar built without debug info gives names such as `var1`; that is
+  that no engine wrote. `missing_classes` also counts an inner class for which an engine
+  wrote an empty file (Fernflower does so when the class fails as a whole) and that no
+  output file holds. A jar built without debug info gives names such as `var1`; that is
   the bytecode, not a defect.
 
 ## Exit codes
