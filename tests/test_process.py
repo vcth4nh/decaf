@@ -4034,6 +4034,15 @@ def test_retry_files_of_inner_classes_fill_the_gaps_of_a_family_without_a_file_o
     assert report.missing_classes == (0 if fernflower else 1)
 
 
+def test_a_class_without_a_file_below_a_missing_outer_class_is_not_counted_again(make_jar, tmp_path: Path):
+    """Vineflower wrote an empty A and a clean A$1 apart (#159), and no engine wrote A. A$2 has no file either: its
+    body was in the file of A. The row counts the missing A, and not A$2 too: only a class with an empty file of its
+    own counts as a lost inner class (#210)."""
+    report, written, _ = _run_family(make_jar, tmp_path, {"vineflower": {_A: "", _A1: _A1_VF}})
+    assert written == {_A1: _A1_VF}
+    assert report.missing_classes == 1
+
+
 def test_an_unchecked_retry_file_that_nests_a_stubbed_held_file_ends_the_wait(make_jar, tmp_path: Path):
     """A stub is a known loss, also in a flagged file (#96): the unchecked A of CFR nests the stubbed and flagged
     A$1 of Vineflower, so the family is done, and A gets no more retries (#159)."""
@@ -4080,6 +4089,31 @@ def test_a_file_that_nests_an_inner_class_of_an_inner_class_keeps_it(make_jar, t
     lost (#159)."""
     _, written = _run_deep(make_jar, tmp_path, files)
     assert written == expected
+
+
+def test_a_spare_that_holds_a_class_without_a_file_waits_for_a_better_file(make_jar, tmp_path: Path):
+    """Vineflower wrote no file of A, and its A$1 nests A$1$1. The A of CFR fills the gap of A and nests A$1, but CFR
+    wrote an empty file of A$1$1. The held A$1 of Vineflower holds the only body of A$1$1, so the family waits, and
+    the A of Fernflower, which nests A$1 and A$1$1, replaces the A of CFR. Before, the A$1 of Vineflower went, and
+    A$1$1 was a silent loss (#210)."""
+    report, written = _run_deep(make_jar, tmp_path, {
+        "vineflower": {_A1: "class A$1 { /* vf, nests A$1$1 */ }"},
+        "cfr": {_A: "class A { /* cfr, nests A$1 */ }", _A11: ""},
+        "fernflower": {_A: "class A { /* ff, nests A$1 and A$1$1 */ }"},
+    })
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr", "fernflower"]
+    assert written == {_A: "class A { /* ff, nests A$1 and A$1$1 */ }"} and report.missing_classes == 0
+
+
+def test_a_spare_that_holds_a_class_without_a_file_goes_out_at_the_end_of_the_chain(make_jar, tmp_path: Path):
+    """No later engine holds A$1$1, so the A$1 of Vineflower goes out next to the A of CFR. A$1 is then in two files,
+    but the body of A$1$1 is not lost, so the row does not count it (#210)."""
+    report, written = _run_deep(make_jar, tmp_path, {
+        "vineflower": {_A1: "class A$1 { /* vf, nests A$1$1 */ }"},
+        "cfr": {_A: "class A { /* cfr, nests A$1 */ }", _A11: ""},
+    })
+    assert written == {_A: "class A { /* cfr, nests A$1 */ }", _A1: "class A$1 { /* vf, nests A$1$1 */ }"}
+    assert report.missing_classes == 0
 
 
 def test_a_clean_retry_file_replaces_a_stubbed_held_file_next_to_a_gap_fill(make_jar, tmp_path: Path):
@@ -4248,6 +4282,43 @@ def test_an_empty_file_counts_as_a_class_that_its_engine_wrote_apart(make_jar, t
     report, written, _ = _run_family(make_jar, tmp_path, files)
     assert written == expected
     assert report.java_files == len(expected) and report.missing_classes == 0
+
+
+def test_an_empty_file_of_an_inner_class_holds_its_family(make_jar, tmp_path: Path):
+    """Vineflower wrote a clean A and an empty file of A$1 apart: A$1 failed as a whole, and decaf deletes the empty
+    file. No file holds A$1, so the family waits for a retry of A, as for a stub, and the A of CFR nests A$1. Before,
+    the A of Vineflower went out, A got no retry, and A$1 was a silent loss (#210)."""
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A: "class A { /* vf */ }", _A1: ""},
+        "cfr": {_A: "class A { /* cfr, nests A$1 */ }"},
+    })
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr"]
+    assert written == {_A: "class A { /* cfr, nests A$1 */ }"} and report.missing_classes == 0
+
+
+def test_a_class_with_an_empty_file_that_no_file_holds_counts_as_missing(make_jar, tmp_path: Path):
+    """No later engine holds A$1, so the A of Vineflower goes out at the end of the chain, and the row counts A$1 as
+    missing: an engine wrote an empty file of it, and no file of the output holds it. Before, the row showed no loss
+    (#210)."""
+    report, written, _ = _run_family(make_jar, tmp_path, {"vineflower": {_A: "class A { /* vf */ }", _A1: ""}})
+    assert written == {_A: "class A { /* vf */ }"}
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr", "fernflower", "procyon", "jd"]
+    assert report.missing_classes == 1 and report.partial
+
+
+def test_a_family_waits_while_a_class_has_no_file(make_jar, tmp_path: Path):
+    """Vineflower wrote a clean A, a flagged A$1, and an empty A$2. CFR wrote a flagged A that nests A$2, and a clean
+    A$1. The plan keeps the A of Vineflower and takes the A$1 of CFR, so no chosen file holds A$2: the family is not
+    done, and Fernflower gets a retry of A. Its A nests A$1 and A$2. Before, the family was done, and A$2 was a silent
+    loss (#210)."""
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A: "class A { /* vf */ }", _A1: "class A$1 {} // FLAG vf", _A2: ""},
+        "cfr": {_A: "class A {} // FLAG cfr, nests A$2", _A1: "class A$1 { /* cfr */ }"},
+        "fernflower": {_A: "class A { /* ff, nests A$1 and A$2 */ }"},
+    })
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr", "fernflower"]
+    assert written == {_A: "class A { /* ff, nests A$1 and A$2 */ }"}
+    assert report.missing_classes == 0 and report.flagged == []
 
 
 def test_an_unchecked_file_does_not_replace_a_flagged_family_by_a_top_level_class_with_an_empty_file(
