@@ -4340,6 +4340,19 @@ def test_a_retry_file_replaces_a_held_file_whose_engine_lost_an_inner_class(make
     assert report.flagged == []
 
 
+def test_a_clean_file_that_loses_fewer_classes_replaces_a_flagged_file(make_jar, tmp_path: Path):
+    """Vineflower wrote a flagged A and empty files of A$1 and A$1$1, so its A loses A$1 and A$1$1. Fernflower wrote a
+    clean A that nests A$1 and an empty file of A$1$1, so its A loses only A$1$1. A class without a file loses each
+    class below it too, so the A of Fernflower loses fewer classes, and it replaces the flagged A. The row counts the
+    lost A$1$1 (#210). Before, the plan counted only A$1 for the A of Vineflower, and the flagged A went out (#215)."""
+    report, written = _run_deep(make_jar, tmp_path, {
+        "vineflower": {_A: "class A {} // FLAG vf", _A1: "", _A11: ""},
+        "fernflower": {_A: "class A { /* ff, nests A$1 */ }", _A11: ""},
+    })
+    assert written == {_A: "class A { /* ff, nests A$1 */ }"}
+    assert report.flagged == [] and report.missing_classes == 1
+
+
 @pytest.mark.parametrize("files, expected", [
     ({"vineflower": {_A: "", _A1: _A1_VF}, "fernflower": {_A: "class A { /* ff */ }", _A1: ""}},
      {_A: "class A { /* ff */ }", _A1: _A1_VF}),

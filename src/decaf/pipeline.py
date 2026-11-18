@@ -1495,7 +1495,8 @@ def _plan_family(
     its engine nests in it (#208). No file of another class holds a class that is top-level for the JVM. From
     the outer class down, the file of the earlier engine holds a class, unless the file of this output and the
     files that it needs replace the files that go, as for one file (_replaces): a class that no file holds is a
-    loss, as a stub is. With replace=False, nothing replaces a held file. A class without a held file takes the
+    loss, as a stub is. Below a class without a file, each class of the family is a loss too, unless a file below
+    holds it (#215). With replace=False, nothing replaces a held file. A class without a held file takes the
     file of this output, also a stubbed or flagged one: it fills the gap. A held file that is not chosen and that a
     chosen file nests is a spare. A spare is kept when it holds a class that no chosen file holds, and the family is
     not done while such a class is left (#210).
@@ -1507,6 +1508,11 @@ def _plan_family(
     unnested = {k for k, parent in parents.items() if parent is None}
     walks: dict[str, bool] = {}  # the memo of _keys_above
     replaced: dict[str, set[str]] = {}  # key -> the keys of the files that its better files replaced (#214)
+    # all classes of the family: below a class without a file, each class is a gap unless a file holds it (#215)
+    every = frozenset(
+        parents.keys() | olds.keys() | new.keys() | {family}
+        | {k for f in (*olds.values(), *new.values()) for k in f.peers}
+    ) - written
 
     def holding(key: str, f: _HeldFile) -> tuple[dict[str, _HeldFile], frozenset[str]]:
         """f holds key and the inner classes that it nests; the best files hold the inner classes of its peers.
@@ -1526,7 +1532,9 @@ def _plan_family(
             if old is None and now is None:  # no file of this class: its inner classes take their own files
                 out: dict[str, _HeldFile] = {}
                 gaps = frozenset({key})
-                for k in _units((olds.keys() | new.keys() | unnested | {key}) - written, parents, walks).get(key, ()):
+                if id(every) not in units:
+                    units[id(every)] = _units(every, parents, walks)
+                for k in units[id(every)].get(key, ()):
                     out |= best(k)
                     gaps |= lost[k]
             elif old is None or now is None:
