@@ -4331,6 +4331,39 @@ def test_a_retry_file_of_the_outer_class_does_not_nest_a_class_that_is_top_level
     assert report.java_files == len(expected) and report.missing_classes == 0
 
 
+@pytest.mark.parametrize("failing", ["_family_entries", "_class_parents"])
+def test_a_failed_read_of_the_parents_is_not_kept(make_jar, tmp_path: Path, monkeypatch, failing):
+    """The first read of the class entries for the family plan fails (EMFILE). The plan of Vineflower has no parent
+    facts, but the plan of CFR reads again, so A$1 is top-level for the JVM: the A of CFR does not hold it, and the
+    held A$1 of Vineflower stays. Before, the failed read was kept for the whole artifact: A$1 was nested in A, the
+    held A$1 went, and the row counted it as missing (#217)."""
+    import errno
+
+    from decaf import pipeline
+
+    real, failed = getattr(pipeline, failing), []
+
+    def flaky(source, *args, **kw):
+        if failed or kw.get("names") is not None:  # _stems_and_claims gives the names: it is not the plan read
+            return real(source, *args, **kw)
+        failed.append(source)
+
+        def no_open(*a, **k):
+            raise OSError(errno.EMFILE, "Too many open files")
+
+        with monkeypatch.context() as m:
+            m.setattr(pipeline.zipfile, "ZipFile", no_open)
+            return real(source, *args, **kw)
+
+    monkeypatch.setattr(pipeline, failing, flaky)
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A1: "class A$1 { /* vf */ }"}, "cfr": {_A: "class A { /* cfr */ }"},
+    }, classes=_a1_class("top"))
+    assert failed
+    assert written == {_A: "class A { /* cfr */ }", _A1: "class A$1 { /* vf */ }"}
+    assert report.missing_classes == 0
+
+
 @pytest.mark.parametrize("fernflower, expected", [
     ({}, {_A: "class A { /* vf */ }", _A1: _A1_STUB}),
     ({_A: "class A { /* ff */ }", _A1: "class A$1 { /* ff */ }"}, {_A: "class A { /* vf */ }", _A1: "class A$1 { /* ff */ }"}),

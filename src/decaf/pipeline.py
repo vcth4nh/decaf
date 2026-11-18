@@ -1253,8 +1253,8 @@ class _Held:
     waiting: set[str] = field(default_factory=set)  # outer classes whose held family waits for a retry (#101, #150)
     nests: dict[str, set[str]] = field(default_factory=dict)  # outer class -> its spares: a chosen file nests them (#159)
     tops: dict[str, str] = field(default_factory=dict)  # key -> the key of its outer class, a cache for _apply_hold
-    names: dict[str, str] | None = None  # key -> its class entry in the source, read once (#159)
-    parents: dict[str, dict[str, str | None]] = field(default_factory=dict)  # family -> _read_parents of its keys
+    names: dict[str, str] | None = None  # key -> its class entry in the source, read once with no fail (#159, #217)
+    parents: dict[str, dict[str, str | None]] = field(default_factory=dict)  # family -> _read_parents (#217)
     empty: set[str] = field(default_factory=set)  # keys of the classes for which an engine wrote an empty file (#210)
     lost: dict[str, frozenset[str]] = field(default_factory=dict)  # waiting family -> its classes no file holds (#210)
 
@@ -1432,14 +1432,20 @@ def _read_parents(source: Path, families: set[str], held: _Held, top: Callable[[
     classes without a file: the key of the class whose file holds it, or None for a class that is top-level for the
     JVM. For example the module class Foo$ of a Scala object, or a stale class (#159, #206, #207, #213). No file of
     another class holds a top-level class. A key of a copy keeps its container root, and so does the key of its
-    parent (#107). top: the family of a key."""
+    parent (#107). top: the family of a key. A read that fails, for example an open with EMFILE, keeps nothing, so
+    the next plan reads again (#217)."""
     if held.names is None:
-        held.names = {}
-        for names in _family_entries(source).values():
-            for name in names:
+        names: dict[str, str] = {}
+        for entries in _family_entries(source).values():
+            for name in entries:
                 key = _held_key(name)
-                held.names.setdefault(name[: -len(".class")] if key in (held.copies or ()) else key, name)
+                names.setdefault(name[: -len(".class")] if key in (held.copies or ()) else key, name)
+        if not names:  # the archive could not be read (#217)
+            return
+        held.names = names
     parents = _class_parents(source, {_class_stem(family + ".class") for family in families})
+    if not parents and any(top(key) != key for key in held.names if top(key) in families):
+        return  # a good read gives a parent to each class with an outer class by name, so the read failed (#217)
     for family in families:
         held.parents[family] = {}
     for key, name in held.names.items():
@@ -1703,7 +1709,7 @@ def _apply_hold(
             if key not in held.written:
                 new.setdefault(key, _HeldFile(engine, rel, stub, r, peers[family]))
         plans[family] = plan = _plan_family(  # after Ctrl-C the check did not run or end, so replace=False (#112)
-            family, olds[family], new, held.written, held.parents[family], replace=not engines.PROCESSES.closed,
+            family, olds[family], new, held.written, held.parents.get(family, {}), replace=not engines.PROCESSES.closed,
         )
         for k in plan.drop | (plan.spares if plan.done else set()):
             (held.root / held.files.pop(k).path).unlink(missing_ok=True)
