@@ -1243,7 +1243,7 @@ class _Held:
     root: Path | None = None  # a _tmp_dir, made at the first held file
     files: dict[str, _HeldFile] = field(default_factory=dict)  # key -> held file
     written: set[str] = field(default_factory=set)  # keys of the files that went to the writer
-    checks: dict[str, _HeldFile] = field(default_factory=dict)  # key -> the written file and its check result
+    checks: dict[str, _HeldFile] = field(default_factory=dict)  # output path -> the file and its check result (#211)
     firsts: dict[str, str] = field(default_factory=dict)  # key -> the first error of its newest flagged file
     settled: set[str] = field(default_factory=set)  # keys that get no more retries (#108)
     versions: dict[str, int] | None = None  # key -> class major version, read once
@@ -1748,7 +1748,7 @@ def _apply_hold(
         held.written.add(key)
         written_now.add(key)
         if result is not None:
-            held.checks[key] = _HeldFile(engine, rel, None, result)
+            held.checks[rel] = _HeldFile(engine, rel, None, result)
 
     flagged = 0
     held_now: set[str] = set()
@@ -1756,8 +1756,10 @@ def _apply_hold(
     for p, rel, key, stub, result in files:
         is_flagged = result is not None and result.status == "flagged"
         flagged += is_flagged
-        if key in held_now:
-            continue  # another file of this output with the same key: keep both
+        if key in held_now:  # another file of this output with the same key: keep both, each with its check (#211)
+            if result is not None:
+                held.checks[rel] = _HeldFile(engine, rel, None, result)
+            continue
         if top(key) in plans and key not in held.written:  # a file of a family that waits (#159)
             plan = plans[top(key)]
             f = plan.new.get(key)
@@ -1778,7 +1780,7 @@ def _apply_hold(
                 (held.root / old.path).unlink(missing_ok=True)
                 held.written.add(key)
                 if result is not None:
-                    held.checks[key] = _HeldFile(engine, rel, None, result)
+                    held.checks[rel] = _HeldFile(engine, rel, None, result)
             else:
                 if is_flagged:
                     settle(key, result)
@@ -1847,9 +1849,9 @@ def _finish_held(rel: str, ctx: Ctx, report: ArtifactReport, held: _Held) -> Non
             {"path": path(f.path), "engine": f.engine, "methods": f.stub.methods, "errors": list(f.stub.errors)}
             for f in ordered if f.stub is not None
         ]
-        for key, f in held.files.items():
+        for f in held.files.values():
             if f.result is not None:
-                held.checks[key] = f
+                held.checks[f.path] = f
     _drop(held.root)
     if ctx.checker is not None:
         done = sorted(held.checks.values(), key=lambda f: f.path)

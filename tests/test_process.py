@@ -4298,6 +4298,22 @@ def test_two_retry_files_with_the_key_of_the_outer_class_are_both_written(make_j
     assert report.flagged == []
 
 
+@pytest.mark.parametrize("vf, flagged", [
+    ({"WEB-INF/classes/com/x/A.java": "class A { /* vf */ }", _A: "class A { /* shipped */ }"}, 0),
+    ({"WEB-INF/classes/com/x/A.java": "class A {} // FLAG vf", _A: "class A { /* shipped */ }"}, 1),
+])
+def test_two_files_with_one_key_in_one_output_each_have_a_check_entry(make_jar, tmp_path: Path, vf, flagged):
+    """Vineflower copies a shipped com/x/A.java beside its WEB-INF/classes/com/x/A.java: two files with one key. Both
+    go out, so the check counts of the row have two files. Before, the row kept one check entry for the key, and a
+    file next to a held file of its key had no entry (#211)."""
+    war = make_jar("app.war", {"WEB-INF/classes/com/x/A.class": _class_header(52), _A: b"class A {}"})
+    ctx = make_ctx(tmp_path, writing_runner({"vineflower": vf}), checker=marker_checker(),
+                   writer=MirrorWriter(tmp_path / "out"))
+    report, _ = process_artifact(Artifact(war, "app.war", ArtifactKind.ARCHIVE), ctx)
+    assert report.java_files == 2
+    assert (report.check["checked"], report.check["flagged"], len(report.flagged)) == (2, flagged, flagged)
+
+
 def _a1_class(shape: str) -> dict[str, bytes]:
     """A class file of A$1. An inner class of the JVM lists itself in its InnerClasses attribute ("inner"). A class
     that does not is a top-level class for the JVM: it has no InnerClasses attribute ("top"), or a tool removed the
