@@ -3917,6 +3917,39 @@ def test_an_unchecked_retry_file_that_nests_a_flagged_held_file_keeps_its_family
     assert report.flagged == [] and report.missing_classes == 0
 
 
+def test_an_unchecked_file_that_replaces_a_stubbed_gap_fill_does_not_replace_the_flagged_file_that_it_nests(
+    make_jar, tmp_path: Path,
+):
+    """Vineflower wrote no file of A and a flagged A$1 apart. The stubbed A of CFR fills the gap of A and nests A$1,
+    so the flagged A$1 waits as a spare. The unchecked A of Fernflower replaces the stub (a known loss), but an
+    unchecked file does not replace the flagged A$1 that it nests (#99): the family waits, and Procyon gets a retry
+    of A. Its clean A goes out. Before, the A$1 of Vineflower went as a replaced file, and the unchecked A went out
+    (#214)."""
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A1: "class A$1 {} // FLAG vf"},
+        "cfr": {_A: _CFR_STUB},
+        "fernflower": {_A: "class A {} // ENV ff"},
+        "procyon": {_A: "class A { /* procyon */ }"},
+    })
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr", "fernflower", "procyon"]
+    assert written == {_A: "class A { /* procyon */ }"} and report.flagged == []
+
+
+def test_a_held_file_stays_a_spare_when_a_file_that_the_plan_does_not_choose_is_better(make_jar, tmp_path: Path):
+    """The flagged A of CFR fills the gap of A and nests the unchecked A$1 of Vineflower, a spare. Fernflower wrote a
+    flagged A and a clean A$1 apart: its A$1 is better than the A$1 of Vineflower, but its A replaces nothing, so
+    the plan does not choose its A$1. The A$1 of Vineflower stays a spare, and it comes back next to the clean A of
+    Procyon, which wrote an empty file of A$1 (#214)."""
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A1: "class A$1 {} // ENV vf"},
+        "cfr": {_A: "class A {} // FLAG cfr"},
+        "fernflower": {_A: "class A {} // FLAG ff", _A1: "class A$1 { /* ff */ }"},
+        "procyon": {_A: "class A { /* procyon */ }", _A1: ""},
+    })
+    assert written == {_A: "class A { /* procyon */ }", _A1: "class A$1 {} // ENV vf"}
+    assert report.flagged == [] and report.missing_classes == 0
+
+
 @pytest.mark.parametrize("files, expected", [
     ({"vineflower": {_A1: _A1_VF}, "cfr": {_A: "class A {} // FLAG cfr"}}, {_A: "class A {} // FLAG cfr"}),
     ({"vineflower": {_A1: _A1_VF}, "cfr": {_A: _CFR_STUB}}, {_A: _CFR_STUB}),

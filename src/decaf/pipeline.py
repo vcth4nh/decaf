@@ -1506,6 +1506,7 @@ def _plan_family(
     units: dict[int, dict[str, list[str]]] = {}  # id of a peers set -> its units, made once
     unnested = {k for k, parent in parents.items() if parent is None}
     walks: dict[str, bool] = {}  # the memo of _keys_above
+    replaced: dict[str, set[str]] = {}  # key -> the keys of the files that its better files replaced (#214)
 
     def holding(key: str, f: _HeldFile) -> tuple[dict[str, _HeldFile], frozenset[str]]:
         """f holds key and the inner classes that it nests; the best files hold the inner classes of its peers.
@@ -1536,6 +1537,7 @@ def _plan_family(
                 gone = [f for k, f in keep.items() if take.get(k) is not f]
                 if replace and _replaces(came, gone, fresh, bool(take_gaps - kept_gaps), bool(kept_gaps - take_gaps)):
                     out, gaps = take, take_gaps
+                    replaced[key] = {k for k, f in keep.items() if take.get(k) is not f}
                 else:
                     out, gaps = keep, kept_gaps
             memo[key], lost[key] = out, gaps
@@ -1547,16 +1549,17 @@ def _plan_family(
         """The chosen key whose file holds the class k: the nearest chosen key at k or above it."""
         return next((a for a in (k, *_keys_above(k, parents, walks)) if a in chosen), None)
 
+    # a replacement counts only when the plan chose the files of its key: a file that is not chosen replaces nothing
+    gone = {k for key, keys in replaced.items() if chosen.get(key) is memo[key][key] for k in keys}
     drop: set[str] = set()
     spares: set[str] = set()
     for k, f in olds.items():
         if chosen.get(k) is f:
             continue
-        h = holder(k)
-        if h is not None and id(chosen[h]) in fresh and h in olds:
-            drop.add(k)  # a file of this output replaced the held file of its class or of an outer class
+        if k in gone:
+            drop.add(k)  # a better file replaced the held file of its class or of an outer class
         else:
-            spares.add(k)
+            spares.add(k)  # a chosen file nests its class: the file is no loss until the family is done (#214)
     done = family in chosen and not lost[family] and not any(
         f.stub is not None or _is_flagged(f) for f in chosen.values()
     ) and not any(
@@ -1614,13 +1617,15 @@ def _apply_hold(
     retry. In a family that waits, each class has one file: _plan_family chooses it, as for one
     file, from the held files and the files of the output (#159). A class that is top-level for the
     JVM (_read_parents) has no file of another class that holds it. The held files that a chosen
-    file nests wait as spares, unless a file of the output replaced the file of their class or of
-    an outer class. The family is done when each class has a file that holds it, no chosen file has
-    a stub or a flag, and no unchecked chosen file nests a flagged spare without a stub (#210). Then
-    the chosen files go out, the spares go, and the outer class gets no more retries. A spare that
-    holds a class that no chosen file holds stays: if the family is not done at the end of the chain,
-    it goes out with the chosen files, and its class is then in two files (#210). Only a held file of
-    an inner class whose family does not wait still follows the rule of one file.
+    file nests wait as spares, unless a chosen file replaced the file of their class or of an outer
+    class, as for one file (_replaces). Thus a held flagged file that an unchecked file nests stays a
+    spare, and the family waits for a file that passes (#214). The family is done when each class
+    has a file that holds it, no chosen file has a stub or a flag, and no unchecked chosen file nests
+    a flagged spare without a stub (#210). Then the chosen files go out, the spares go, and the outer
+    class gets no more retries. A spare that holds a class that no chosen file holds stays: if the
+    family is not done at the end of the chain, it goes out with the chosen files, and its class is
+    then in two files (#210). Only a held file of an inner class whose family does not wait still
+    follows the rule of one file.
     """
     if held.copies is None:
         held.copies = _copied_keys(source)
