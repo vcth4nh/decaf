@@ -3778,6 +3778,56 @@ def test_a_waiting_family_settles_like_one_file(make_jar, tmp_path: Path):
     assert written == {_A: "class A {} // SNEAKY:java.io.IOException", _A1: _A1_VF}
 
 
+def test_a_dropped_held_file_leaves_no_first_error_for_the_settle_rule(make_jar, tmp_path: Path):
+    """Vineflower flagged A with an error that bytecode can cause (#108) and flagged A$2 apart. The clean A of CFR
+    replaces the A of Vineflower; the family waits for A$2. Fernflower flags A with the same error as Vineflower, but
+    the held A is clean, and the two engines are not in a row, so A does not settle: Procyon gets a retry, and its
+    clean A$2 replaces the flagged A$2. Before, the first error of the replaced file settled A (#216)."""
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A: "class A {} // SNEAKY:java.io.IOException", _A2: "class A$2 {} // FLAG vf"},
+        "cfr": {_A: "class A { /* cfr */ }", _A2: "class A$2 {} // FLAG cfr"},
+        "fernflower": {_A: "class A {} // SNEAKY:java.io.IOException ff", _A2: "class A$2 {} // FLAG ff"},
+        "procyon": {_A: "class A { /* procyon */ }", _A2: "class A$2 { /* procyon */ }"},
+    })
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr", "fernflower", "procyon"]
+    assert written == {_A: "class A { /* cfr */ }", _A2: "class A$2 { /* procyon */ }"} and report.flagged == []
+
+
+def test_a_flagged_retry_file_does_not_settle_a_class_whose_held_file_is_clean(make_jar, tmp_path: Path):
+    """The clean A of Vineflower waits with the flagged A$2. CFR and Fernflower flag A with the same error that
+    bytecode can cause (#108), but the held A is clean, so it gets no first error to settle on: Procyon gets a retry,
+    and its clean A$2 replaces the flagged A$2. Before, A settled, and the flagged A$2 went out (#216)."""
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A: "class A { /* vf */ }", _A2: "class A$2 {} // FLAG vf"},
+        "cfr": {_A: "class A {} // SNEAKY:java.io.IOException cfr", _A2: "class A$2 {} // FLAG cfr"},
+        "fernflower": {_A: "class A {} // SNEAKY:java.io.IOException ff", _A2: "class A$2 {} // FLAG ff"},
+        "procyon": {_A2: "class A$2 { /* procyon */ }"},
+    })
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr", "fernflower", "procyon"]
+    assert written == {_A: "class A { /* vf */ }", _A2: "class A$2 { /* procyon */ }"} and report.flagged == []
+
+
+def test_a_dropped_held_file_takes_its_first_error_with_it(make_jar, tmp_path: Path):
+    """The first error of a held flagged file goes with the file when a better file replaces it (#216)."""
+    from decaf.pipeline import _apply_hold, _Held
+
+    jar = make_jar("app.jar", {f"com/x/{n}.class": _class_header(52) for n in ("A", "A$2")})
+    ctx = make_ctx(tmp_path, writing_runner({}))
+    held = _Held()
+    first, retry = tmp_path / "vf", tmp_path / "cfr"
+    for tree, files in ((first, {_A: "class A {}", _A2: "class A$2 {}"}), (retry, {_A: "class A {}", _A2: "x"})):
+        for rel, text in files.items():
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_text(text)
+    sneaky = check.FileResult("flagged", kinds=("flow",), errors=1, first="1: unreported exception E; x",
+                              bytecode_only=True)
+    flag = check.FileResult("flagged", kinds=("name",), errors=1, first="1: cannot find symbol: variable xx")
+    _apply_hold(first, jar, {}, {_A: sneaky, _A2: flag}, "vineflower", held, ctx)
+    assert sorted(held.firsts) == ["com/x/A", "com/x/A$2"]
+    _apply_hold(retry, jar, {}, {_A: check.FileResult("clean"), _A2: flag}, "cfr", held, ctx)
+    assert held.files["com/x/A"].engine == "cfr" and sorted(held.firsts) == ["com/x/A$2"]
+
+
 def test_after_ctrl_c_no_retry_file_replaces_a_family_held_for_a_stub(make_jar, tmp_path: Path):
     """A file without a result replaces a stub, but not after Ctrl-C: then the check did not run (#112)."""
     from decaf import engines, stubs
