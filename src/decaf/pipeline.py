@@ -1584,10 +1584,13 @@ def _apply_hold(
     held: _Held,
     ctx: Ctx,
     empty: Collection[str] = (),
+    complete: bool = True,
 ) -> int:
     """Hold back the stubbed (#96) and flagged (#99) files of one output; returns the flagged count.
 
     empty: the rels of the empty files that _hold_output deleted; their classes count as written apart (#159).
+    complete: False for the output of an engine that timed out. Then a class with a held file and no file in the
+    output can be a class that the engine did not reach, so no file of the output nests it (#212).
 
     Files match by _held_key; each copy of a class that the source has at two places keeps
     its container root in its key, so no copy replaces or deletes the other. A retry file
@@ -1675,6 +1678,9 @@ def _apply_hold(
                 olds[top(k)][k] = f
         if planned - held.parents.keys():  # all classes of the family, also the classes without a file (#213)
             _read_parents(source, planned - held.parents.keys(), held, top)
+    if not complete:  # an absent file does not show that a file of the output nests a held class (#212)
+        for family in planned:
+            peers[family] = peers[family] | frozenset(olds[family])
     plans: dict[str, _FamilyPlan] = {}
     for family in planned:
         new: dict[str, _HeldFile] = {}
@@ -1778,14 +1784,15 @@ def _first_error(result: check.FileResult) -> str:
 
 
 def _hold_output(
-    tree: Path, engine: str, artifact: Artifact, source: Path, ctx: Ctx, held: _Held, heap_mb: int | None
+    tree: Path, engine: str, artifact: Artifact, source: Path, ctx: Ctx, held: _Held, heap_mb: int | None,
+    complete: bool = True,
 ) -> tuple[list[stubs.Stub], int]:
     """The hold step of one engine output, before the writer copies it: (its stubs, flagged).
 
     Empty source files are no output (Fernflower writes one when a whole class fails),
     so they go (#96), but the engine wrote their classes apart (#159). An empty file of an
     inner class holds its family, as a stub does (#210). Then the stub scan and the compile
-    check decide what to hold.
+    check decide what to hold. complete: False when the engine timed out (#212), see _apply_hold.
     """
     empty = []
     for p in list(tree.rglob("*")):
@@ -1796,7 +1803,7 @@ def _hold_output(
     results = _check_trees([(tree, artifact, source, held)], ctx, heap_mb, engine)
     flagged = _apply_hold(
         tree, source, {s.path: s for s in found}, results[0] if results is not None else None, engine, held, ctx,
-        empty,
+        empty, complete,
     )
     return found, flagged
 
@@ -2132,7 +2139,9 @@ def _retry_missing_classes(
                 if engines.PROCESSES.closed:  # Ctrl-C: no file of the killed retry goes out (#112)
                     report.attempts.append(_attempt(name, "class", res, res.java_files, [], heap))
                     break
-                found, flagged = _hold_output(dest, name, artifact, source, ctx, held, heap) if res.java_files > 0 else ([], 0)
+                found, flagged = _hold_output(
+                    dest, name, artifact, source, ctx, held, heap, complete=not res.timed_out,
+                ) if res.java_files > 0 else ([], 0)
                 report.attempts.append(_attempt(name, "class", res, res.java_files, found, heap, flagged))
                 if res.java_files > 0:
                     java, collisions = ctx.writer.add_tree(dest, artifact.rel)
@@ -2216,7 +2225,9 @@ def _decompile_source(artifact: Artifact, source: Path, expected: set[str], ctx:
             if engines.PROCESSES.closed:  # Ctrl-C: the killed engine can leave a cut-off file (#112)
                 report.attempts.append(_attempt(name, "archive", res, res.java_files, [], heap))
                 break
-            found, flagged = _hold_output(dest, name, artifact, source, ctx, held, heap) if res.java_files > 0 else ([], 0)
+            found, flagged = _hold_output(
+                dest, name, artifact, source, ctx, held, heap, complete=not res.timed_out,
+            ) if res.java_files > 0 else ([], 0)
             report.attempts.append(_attempt(name, "archive", res, res.java_files, found, heap, flagged))
             if res.java_files > 0:
                 java, collisions = ctx.writer.add_tree(dest, artifact.rel)

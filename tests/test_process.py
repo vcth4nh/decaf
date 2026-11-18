@@ -3860,6 +3860,45 @@ def test_a_file_of_an_inner_class_waits_without_the_check_too(make_jar, tmp_path
     assert [a.engine for a in report.attempts] == ["vineflower", "cfr"]
 
 
+def _run_timed_out(make_jar, tmp_path: Path, files: dict[str, dict[str, str]], engine: str, names=("A", "A$1")):
+    """The classes com/x/<names> with class headers; the run of this engine writes its files and times out (rc -9).
+    Returns the report and the written files."""
+    jar = make_jar("app.jar", {f"com/x/{n}.class": _class_header(52) for n in names})
+    writes = writing_runner(files)
+
+    def runner(spec, jar_path, target, dest, timeout, **kw):
+        res = writes(spec, jar_path, target, dest, timeout, **kw)
+        return EngineResult(spec.name, -9, True, res.java_files, "timed out") if spec.name == engine else res
+
+    ctx = make_ctx(tmp_path, runner, checker=marker_checker(), writer=MirrorWriter(tmp_path / "out"))
+    report, _ = process_artifact(Artifact(jar, "app.jar", ArtifactKind.ARCHIVE), ctx)
+    out = tmp_path / "out/app.jar"
+    return report, {p.relative_to(out).as_posix(): p.read_text() for p in out.rglob("*.java")}
+
+
+def test_a_timed_out_retry_output_does_not_show_that_its_file_nests_a_held_class(make_jar, tmp_path: Path):
+    """Vineflower wrote an empty A and a clean A$1 apart. CFR got the retry of A, wrote A, and timed out before it
+    wrote A$1. Its output is not complete, so the absent file of A$1 does not show that its A nests A$1: the held A$1
+    of Vineflower stays. Before, the plan took A$1 as nested, and the held A$1 went: a silent loss (#212)."""
+    report, written = _run_timed_out(make_jar, tmp_path, {
+        "vineflower": {_A: "", _A1: _A1_VF}, "cfr": {_A: "class A { /* cfr, cut off */ }"},
+    }, "cfr")
+    assert written == {_A: "class A { /* cfr, cut off */ }", _A1: _A1_VF}
+    assert [(a.engine, a.timed_out) for a in report.attempts] == [("vineflower", False), ("cfr", True)]
+    assert report.missing_classes == 0
+
+
+def test_a_timed_out_output_loses_no_class_by_the_timeout(make_jar, tmp_path: Path):
+    """Vineflower timed out after it wrote a flagged A, and no file of the family is held. The timeout makes no
+    class of the family a loss of its A, so the unchecked A of CFR does not replace the flagged A (#99): it gives
+    no file to a class. The flagged A goes out at the end, and the report lists it (#212)."""
+    report, written = _run_timed_out(make_jar, tmp_path, {
+        "vineflower": {_A: "class A {} // FLAG vf"}, "cfr": {_A: "class A {} // ENV cfr"},
+    }, "vineflower", names=("A", "A$1", "A$2"))
+    assert written == {_A: "class A {} // FLAG vf"}
+    assert [f["path"] for f in report.flagged] == [_A]
+
+
 @pytest.mark.parametrize("fernflower, expected, engines", [
     ({}, {_A: "// ENV"}, ["vineflower", "cfr", "fernflower", "procyon", "jd"]),
     ({_A: "class A { /* ff */ }"}, {_A: "class A { /* ff */ }"}, ["vineflower", "cfr", "fernflower"]),
