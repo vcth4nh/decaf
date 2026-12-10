@@ -1527,10 +1527,11 @@ def _plan_family(
     units: dict[int, dict[str, list[str]]] = {}  # id of a peers set -> its units, made once
     unnested = {k for k, parent in parents.items() if parent is None}
     walks: dict[str, bool] = {}  # the memo of _keys_above
-    # all classes of the family: below a class without a file, each class is a gap unless a file holds it (#215)
+    # all classes of the family: below a class without a file, each class is a gap unless a file holds it (#215);
+    # the files of one output share one peers set, so each set counts one time
     every = frozenset(
         parents.keys() | olds.keys() | new.keys() | {family}
-        | {k for f in (*olds.values(), *new.values()) for k in f.peers}
+        | {k for p in {id(f.peers): f.peers for f in (*olds.values(), *new.values())}.values() for k in p}
     ) - written
 
     def holding(key: str, f: _HeldFile) -> tuple[dict[str, _HeldFile], frozenset[str]]:
@@ -1550,12 +1551,19 @@ def _plan_family(
             old, now = olds.get(key), new.get(key)
             if old is None and now is None:  # no file of this class: its inner classes take their own files
                 out: dict[str, _HeldFile] = {}
-                gaps = frozenset({key})
+                found = {key}
                 if id(every) not in units:
                     units[id(every)] = _units(every, parents, walks)
-                for k in units[id(every)].get(key, ()):
-                    out |= best(k)
-                    gaps |= lost[k]
+                stack = [key]  # the classes without a file below key: a loop, not a frame for each class (#215)
+                while stack:
+                    for k in units[id(every)].get(stack.pop(), ()):
+                        if k in olds or k in new:
+                            out |= best(k)
+                            found |= lost[k]
+                        else:
+                            found.add(k)
+                            stack.append(k)
+                gaps = frozenset(found)
             elif old is None or now is None:
                 out, gaps = holding(key, old or now)
             else:

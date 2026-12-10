@@ -4513,6 +4513,60 @@ def test_a_clean_file_that_loses_fewer_classes_replaces_a_flagged_file(make_jar,
     assert report.flagged == [] and report.missing_classes == 1
 
 
+def test_an_empty_file_below_a_class_without_a_file_counts_also_when_the_parents_cannot_be_read(
+    make_jar, tmp_path: Path, monkeypatch,
+):
+    """Each read of the parents for the family plan fails (EMFILE), so the plan knows the classes of the family only
+    from the files. Vineflower wrote an empty A$1 and a clean A$2, and no file of A. The empty file names A$1 as a
+    class of the family, so the plan counts A$1 below A as a class that no file holds, as with a good read (#210,
+    #215)."""
+    import errno
+
+    from decaf import pipeline
+
+    real = pipeline._class_parents
+
+    def failing(source, *args, **kw):
+        if kw.get("names") is not None:  # _stems_and_claims gives the names: it is not the plan read
+            return real(source, *args, **kw)
+
+        def no_open(*a, **k):
+            raise OSError(errno.EMFILE, "Too many open files")
+
+        with monkeypatch.context() as m:
+            m.setattr(pipeline.zipfile, "ZipFile", no_open)
+            return real(source, *args, **kw)
+
+    monkeypatch.setattr(pipeline, "_class_parents", failing)
+    report, written, _ = _run_family(make_jar, tmp_path, {"vineflower": {_A1: "", _A2: "class A$2 { /* vf */ }"}})
+    assert written == {_A2: "class A$2 { /* vf */ }"}
+    assert report.missing_classes == 2  # A, and A$1 with its empty file
+
+
+def test_a_long_chain_of_classes_without_a_file_below_a_class_without_a_file_takes_no_deep_recursion(
+    make_jar, tmp_path: Path,
+):
+    """A has the member classes A$zz and A$c01200; each A$c<i> has the member class A$c<i-1>, down to A$c00001. Only
+    A$zz has a file. The family plan walks the 1200 classes without a file below A, and the walk takes no Python
+    frame for each class, so the row does not fail with a RecursionError (#215)."""
+    from test_check import _class_with_inner_classes
+
+    n, name = 1200, lambda i: f"com/x/A$c{i:05d}"  # noqa: E731
+    entries = {
+        "com/x/A.class": _class_with_inner_classes("com/x/A", ((name(n), "com/x/A"), ("com/x/A$zz", "com/x/A"))),
+        "com/x/A$zz.class": _class_with_inner_classes("com/x/A$zz", (("com/x/A$zz", "com/x/A"),)),
+    }
+    for i in range(1, n + 1):
+        lists = ((name(i), name(i + 1) if i < n else "com/x/A"),) + (((name(i - 1), name(i)),) if i > 1 else ())
+        entries[name(i) + ".class"] = _class_with_inner_classes(name(i), lists)
+    jar = make_jar("app.jar", entries)
+    ctx = make_ctx(tmp_path, writing_runner({"vineflower": {"com/x/A$zz.java": "class A$zz { /* vf */ }"}}),
+                   checker=marker_checker(), writer=MirrorWriter(tmp_path / "out"))
+    report, _ = process_artifact(Artifact(jar, "app.jar", ArtifactKind.ARCHIVE), ctx)
+    assert report.outcome == "ok" and report.failure is None, report.failure
+    assert (tmp_path / "out/app.jar/com/x/A$zz.java").read_text() == "class A$zz { /* vf */ }"
+
+
 @pytest.mark.parametrize("files, expected", [
     ({"vineflower": {_A: "", _A1: _A1_VF}, "fernflower": {_A: "class A { /* ff */ }", _A1: ""}},
      {_A: "class A { /* ff */ }", _A1: _A1_VF}),
