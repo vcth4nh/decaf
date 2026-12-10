@@ -1263,7 +1263,7 @@ class _Held:
     copies: set[str] | None = None  # the _copied_keys of the source, read once
     roots: list[Path] | None = None  # the _tree_roots of a class folder, read once
     waiting: set[str] = field(default_factory=set)  # outer classes whose held family waits for a retry (#101, #150)
-    nests: dict[str, set[str]] = field(default_factory=dict)  # outer class -> its spares: a chosen file nests them (#159)
+    nests: dict[str, set[str]] = field(default_factory=dict)  # outer class -> the spares that go at the end (#210)
     tops: dict[str, str] = field(default_factory=dict)  # key -> the key of its outer class, a cache for _apply_hold
     names: dict[str, str] | None = None  # key -> its class entry in the source, read once with no fail (#159, #217)
     parents: dict[str, dict[str, str | None]] = field(default_factory=dict)  # family -> _read_parents (#217)

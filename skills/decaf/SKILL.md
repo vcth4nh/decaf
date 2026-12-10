@@ -111,7 +111,9 @@ Typical flow:
 - **The ending block.** One line per artifact: `✓` complete, `!` partial, `✗` failed, with
   the source of its code: `(maven sources, org.jsoup:jsoup:1.17.2, cached)` or `(vineflower,
   4 classes)`. A Maven line can add `, 32 decompiled`: the engines wrote 32 classes that the
-  sources jar lacked, and `, 2 missing` counts the ones that no engine wrote. The artifact
+  sources jar lacked, and `, 2 missing` counts the ones that no engine wrote. `missing` can
+  also count an inner class with an empty engine file, so the `decompiled` number can be
+  lower by that count. The artifact
   still counts as Maven in the `Sources` line. `cached` appears only on a Maven line and
   means the sources jar came from the cache, not the network; a cached "no sources" verdict
   shows only in the report, as `sources_miss=cached verdict: …`. A decompiled line can end

@@ -67,11 +67,13 @@ limits retries for these cases:
   that file has a stub or a flag, or is `unchecked`, and a later file is
   better. A file of the outer class also covers each inner class that its
   engine did not write apart, except a class that is top-level in the
-  bytecode, such as the module class of a Scala object, and except when the
-  engine timed out. The retries go on while a class has no file. If no engine
-  writes one, a held file of an inner class that holds the only body of such a
-  class goes out too, so its own class can be in two files. An inner class
-  with an empty file that no output file holds counts in `missing_classes`.
+  bytecode, such as the module class of a Scala object. When a class retry of
+  Vineflower, Fernflower, or JD times out, a file of its output does not
+  cover an inner class that has a held file. The retries go on while a class
+  has no file. If no engine writes one, a held file of an inner class that
+  holds the only body of such a class goes out too, so its own class can be
+  in two files. An inner class with an empty file that no output file holds
+  counts in `missing_classes`.
 
 ## Cost and controls
 
