@@ -1626,7 +1626,9 @@ def _apply_hold(
     complete: False for the output of a class retry of Vineflower, Fernflower, or JD that timed out. These engines
     read the folder and can write an inner class apart after the file of its outer class, so a class with a held
     file and no file in such an output can be a class that the engine did not reach: no file of the output nests it
-    (#212). CFR and Procyon get only the top-level classes of the folder, so they never write an inner class apart.
+    (#212). CFR and Procyon get only the top-level classes of the folder, so they write an inner class apart only
+    when it is top-level for the JVM in the retry folder, for example an anonymous class that only a class of
+    another family names: a timeout between such files is not covered.
 
     Files match by _held_key; each copy of a class that the source has at two places keeps
     its container root in its key, so no copy replaces or deletes the other. A retry file
