@@ -4299,6 +4299,31 @@ def test_a_spare_that_holds_a_class_without_a_file_goes_out_at_the_end_of_the_ch
     assert report.missing_classes == 0
 
 
+def test_a_spare_does_not_hold_a_class_that_its_engine_wrote_apart(make_jar, tmp_path: Path):
+    """Vineflower wrote A$1 and an empty file of A$1$1, so its A$1 does not hold A$1$1. The A of CFR nests A$1 and not
+    A$1$1, so no file holds A$1$1, and the A$1 of Vineflower is a spare that holds nothing: it goes at the end, and
+    the row counts A$1$1 as missing (#210)."""
+    report, written = _run_deep(make_jar, tmp_path, {
+        "vineflower": {_A1: "class A$1 { /* vf */ }", _A11: ""},
+        "cfr": {_A: "class A { /* cfr, nests A$1 */ }", _A11: ""},
+    })
+    assert written == {_A: "class A { /* cfr, nests A$1 */ }"}
+    assert report.missing_classes == 1
+
+
+def test_a_spare_does_not_hold_a_class_that_is_top_level_for_the_jvm(make_jar, tmp_path: Path):
+    """A$1$T is top-level for the JVM: it does not list itself. By name it is below A$1, but no file of A$1 holds it.
+    The A of CFR nests A$1, and no engine writes A$1$T, so the A$1 of Vineflower is a spare that holds nothing: it
+    goes at the end, and A$1$T counts as missing (#206, #210)."""
+    from test_check import _class_with
+
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A1: "class A$1 { /* vf */ }"}, "cfr": {_A: "class A { /* cfr, nests A$1 */ }"},
+    }, classes={"com/x/A$1$T.class": _class_with("com/x/A$1$T")})
+    assert written == {_A: "class A { /* cfr, nests A$1 */ }"}
+    assert report.missing_classes == 1
+
+
 def test_a_clean_retry_file_replaces_a_stubbed_held_file_next_to_a_gap_fill(make_jar, tmp_path: Path):
     """The flagged A of CFR fills the gap of A. CFR wrote A$1 apart, so its clean A$1 replaces the stubbed A$1 of
     Vineflower, as for one file (#159)."""
@@ -4593,6 +4618,34 @@ def test_an_empty_file_of_an_inner_class_holds_its_family(make_jar, tmp_path: Pa
     })
     assert [a.engine for a in report.attempts] == ["vineflower", "cfr"]
     assert written == {_A: "class A { /* cfr, nests A$1 */ }"} and report.missing_classes == 0
+
+
+@pytest.mark.parametrize("empty, waiting", [(_A, set()), (_A1, {"com/x/A"})])
+def test_only_an_empty_file_of_an_inner_class_makes_its_family_wait(make_jar, tmp_path: Path, empty, waiting):
+    """An empty file of an inner class holds its family, as a stub does. An empty file of a top-level class does not:
+    the class is a missing class, and it gets its retry as such (#210)."""
+    from decaf.pipeline import _apply_hold, _Held
+
+    jar = make_jar("app.jar", {f"com/x/{n}.class": _class_header(52) for n in ("A", "A$1")})
+    tree = tmp_path / "vf"
+    tree.mkdir()
+    held = _Held()
+    _apply_hold(tree, jar, {}, {}, "vineflower", held, make_ctx(tmp_path, writing_runner({})), [empty])
+    assert held.waiting == waiting
+
+
+def test_an_empty_file_of_an_inner_class_does_not_make_a_written_family_wait(make_jar, tmp_path: Path):
+    """Vineflower wrote A, so the family of A is written. A$T is top-level for the JVM and below A by name: no engine
+    wrote it in the first run, so it gets a retry. Fernflower writes A$T and an empty file of A$T$1. The family was
+    written, so the empty file does not make it wait, and A$T goes out at once: Procyon and JD get no retry (#210)."""
+    from test_check import _class_with
+
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A: "class A { /* vf, nests A$1 and A$2 */ }"},
+        "fernflower": {"com/x/A$T.java": "class A$T { /* ff */ }", "com/x/A$T$1.java": ""},
+    }, classes={"com/x/A$T.class": _class_with("com/x/A$T"), "com/x/A$T$1.class": _class_header(52)})
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr", "fernflower"]
+    assert written == {_A: "class A { /* vf, nests A$1 and A$2 */ }", "com/x/A$T.java": "class A$T { /* ff */ }"}
 
 
 def test_a_class_with_an_empty_file_that_no_file_holds_counts_as_missing(make_jar, tmp_path: Path):
