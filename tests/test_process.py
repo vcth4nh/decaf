@@ -4240,6 +4240,15 @@ def test_a_class_without_a_file_below_a_missing_outer_class_is_not_counted_again
     assert report.missing_classes == 1
 
 
+def test_a_class_that_the_file_below_a_class_without_a_file_loses_counts_as_missing(make_jar, tmp_path: Path):
+    """No engine wrote A. Vineflower wrote A$1 and an empty file of A$1$1, so its A$1 does not hold A$1$1. Below the
+    class A without a file, the plan takes the losses of the file of A$1 too: the row counts A and A$1$1 (#210,
+    #215)."""
+    report, written = _run_deep(make_jar, tmp_path, {"vineflower": {_A1: "class A$1 { /* vf */ }", _A11: ""}})
+    assert written == {_A1: "class A$1 { /* vf */ }"}
+    assert report.missing_classes == 2
+
+
 def test_an_unchecked_retry_file_that_nests_a_stubbed_held_file_ends_the_wait(make_jar, tmp_path: Path):
     """A stub is a known loss, also in a flagged file (#96): the unchecked A of CFR nests the stubbed and flagged
     A$1 of Vineflower, so the family is done, and A gets no more retries (#159)."""
@@ -4589,13 +4598,14 @@ def test_a_clean_file_that_loses_fewer_classes_replaces_a_flagged_file(make_jar,
     assert report.flagged == [] and report.missing_classes == 1
 
 
+@pytest.mark.parametrize("cfr", [{}, {_A2: "class A$2 { /* cfr */ }"}], ids=["one output", "a later output"])
 def test_an_empty_file_below_a_class_without_a_file_counts_also_when_the_parents_cannot_be_read(
-    make_jar, tmp_path: Path, monkeypatch,
+    make_jar, tmp_path: Path, monkeypatch, cfr,
 ):
     """Each read of the parents for the family plan fails (EMFILE), so the plan knows the classes of the family only
     from the files. Vineflower wrote an empty A$1 and a clean A$2, and no file of A. The empty file names A$1 as a
-    class of the family, so the plan counts A$1 below A as a class that no file holds, as with a good read (#210,
-    #215)."""
+    class of the family, so the plan counts A$1 below A as a class that no file holds, as with a good read. When CFR
+    writes only A$2, the last plan knows A$1 from the held A$2 of Vineflower (#210, #215)."""
     import errno
 
     from decaf import pipeline
@@ -4614,7 +4624,9 @@ def test_an_empty_file_below_a_class_without_a_file_counts_also_when_the_parents
             return real(source, *args, **kw)
 
     monkeypatch.setattr(pipeline, "_class_parents", failing)
-    report, written, _ = _run_family(make_jar, tmp_path, {"vineflower": {_A1: "", _A2: "class A$2 { /* vf */ }"}})
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A1: "", _A2: "class A$2 { /* vf */ }"}, "cfr": cfr,
+    })
     assert written == {_A2: "class A$2 { /* vf */ }"}
     assert report.missing_classes == 2  # A, and A$1 with its empty file
 
