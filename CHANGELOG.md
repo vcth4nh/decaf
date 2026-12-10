@@ -278,12 +278,9 @@
   file that it nests when it was chosen over the held file of the outer
   class. When that held file was a stub, an unchecked file replaced it, and
   with it a flagged held file of an inner class, which #99 does not allow.
-  The report listed no flagged file. Such a held file also went when it held
-  the only body of a class. Now a held file goes at once only when decaf
-  chooses a file of the new output for its own class. A held file that
-  another file nests waits until the family is done. So a flagged file that
-  an unchecked file nests keeps the family waiting for a file that passes
-  the check.
+  The report listed no flagged file. Now a flagged held file of an inner
+  class without a stub stays when the file that nests it is unchecked, so
+  the family waits for a file that passes the check.
 - Three faults of the choice of files in a family that waits could keep a
   flagged file or lose a class (#215, #216, #217). A class without a file
   did not make each class below it a loss, so a flagged file stayed in place
