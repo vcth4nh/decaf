@@ -4133,6 +4133,28 @@ def test_a_held_file_below_an_unchecked_file_of_its_outer_class_goes_unless_it_i
     assert (a1 in plan.drop, a1 in plan.spares) == (goes, not goes)
 
 
+@pytest.mark.parametrize("vf_peers, goes", [({"A$1", "A$1$1"}, True), ({"A$1"}, False)],
+                         ids=["wrote A$1$1 apart", "nests A$1$1"])
+def test_a_held_file_below_a_replaced_file_stays_only_for_a_lost_class_that_it_holds(vf_peers, goes):
+    """The clean A of this output replaces the held stubbed A and nests A$1; both engines wrote an empty A$1$1, so no
+    chosen file holds A$1$1. The held A$1 stays a kept spare only when it holds A$1$1: when its engine wrote A$1$1
+    apart, it holds no lost class and goes with the stub, as on main (#210, #214)."""
+    from decaf.pipeline import _HeldFile, _plan_family
+    from decaf.stubs import Stub
+
+    a, a1, a11 = "com/x/A", "com/x/A$1", "com/x/A$1$1"
+    clean = check.FileResult("clean")
+    olds = {
+        a: _HeldFile("cfr", _A, Stub(_A, 1, ()), clean, frozenset({a, a11})),
+        a1: _HeldFile("vineflower", _A1, None, clean, frozenset(f"com/x/{k}" for k in vf_peers)),
+    }
+    new = {a: _HeldFile("fernflower", _A, None, clean, frozenset({a, a11}))}
+    plan = _plan_family(a, olds, new, set(), {a1: a, a11: a1})
+    assert plan.chosen == {a: new[a]}
+    assert (a1 in plan.drop, a1 in plan.keep) == (goes, not goes)
+    assert plan.lost == (frozenset({a11}) if goes else frozenset())
+
+
 @pytest.mark.parametrize("files, expected", [
     ({"vineflower": {_A1: _A1_VF}, "cfr": {_A: "class A {} // FLAG cfr"}}, {_A: "class A {} // FLAG cfr"}),
     ({"vineflower": {_A1: _A1_VF}, "cfr": {_A: _CFR_STUB}}, {_A: _CFR_STUB}),
@@ -4396,6 +4418,25 @@ def test_a_kept_spare_stays_when_a_later_file_replaces_the_held_file_of_its_oute
     })
     assert written == {_A: "class A { /* ff, nests A$1 */ }", _A1: "class A$1 { /* vf, nests A$1$1 */ }"}
     assert report.missing_classes == 0
+
+
+@pytest.mark.parametrize("vf", [
+    "class A$1 {} // FLAG vf, nests A$1$1",
+    "class A$1 {\n   void m() {\n      // $VF: Couldn't be decompiled\n   }\n}\n",
+], ids=["flag", "stub"])
+def test_a_flagged_or_stubbed_held_file_with_the_only_body_of_a_class_stays_below_a_replaced_file(
+    make_jar, tmp_path: Path, vf,
+):
+    """The A$1 of Vineflower has a flag or a stub, and it holds the only body of A$1$1: CFR and Fernflower wrote empty
+    files of A$1$1. The clean A of Fernflower replaces the stubbed A of CFR and nests A$1, but the A$1 of Vineflower
+    stays a kept spare, and it goes out at the end of the chain with its flag or stub in the row (#210)."""
+    report, written = _run_deep(make_jar, tmp_path, {
+        "vineflower": {_A1: vf}, "cfr": {_A: _CFR_STUB, _A11: ""},
+        "fernflower": {_A: "class A { /* ff, nests A$1 */ }", _A11: ""},
+    })
+    assert written == {_A: "class A { /* ff, nests A$1 */ }", _A1: vf}
+    assert report.missing_classes == 0
+    assert [f["path"] for f in (*report.flagged, *report.stubs)] == [_A1]
 
 
 def test_a_spare_does_not_hold_a_class_that_its_engine_wrote_apart(make_jar, tmp_path: Path):
