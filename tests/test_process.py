@@ -3807,6 +3807,20 @@ def test_a_flagged_retry_file_does_not_settle_a_class_whose_held_file_is_clean(m
     assert written == {_A: "class A { /* vf */ }", _A2: "class A$2 { /* procyon */ }"} and report.flagged == []
 
 
+def test_a_held_stub_settles_when_two_engines_in_a_row_flag_its_class_with_the_same_error(make_jar, tmp_path: Path):
+    """Vineflower wrote a stubbed A and a clean A$1 apart. CFR and Fernflower flag A with the same error that bytecode
+    can cause (#108), so the held stub settles, and Procyon and JD get no retry: a stub is a known loss, as a flag is.
+    Only a held file without a stub and without a flag does not settle (#216)."""
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A: _VF_STUB, _A1: "class A$1 { /* vf */ }"},
+        "cfr": {_A: "class A {} // SNEAKY:java.io.IOException cfr"},
+        "fernflower": {_A: "class A {} // SNEAKY:java.io.IOException ff"},
+    })
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr", "fernflower"]
+    assert written == {_A: _VF_STUB, _A1: "class A$1 { /* vf */ }"}
+    assert [s["path"] for s in report.stubs] == [_A] and report.flagged == []
+
+
 def test_a_dropped_held_file_takes_its_first_error_with_it(make_jar, tmp_path: Path):
     """The first error of a held flagged file goes with the file when a better file replaces it (#216)."""
     from decaf.pipeline import _apply_hold, _Held

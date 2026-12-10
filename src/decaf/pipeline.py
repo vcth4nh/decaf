@@ -1632,9 +1632,9 @@ def _apply_hold(
     other, and a retry drops its copy of a class that an earlier output wrote, for example an
     inner class or a variant of a held class (#107).
     A held file gets no more retries when the next engine's file has the same first error, and
-    bytecode can cause this error legally (#108). In a family that waits, only a held flagged file
-    gets no more retries so, and its first error goes with it when a better file replaces it
-    (#216). A file of a Groovy class gets no more retries
+    bytecode can cause this error legally (#108). In a family that waits, only a held file with a
+    flag or a stub gets no more retries so, not a clean or unchecked one, and its first error goes
+    with it when a better file replaces it (#216). A file of a Groovy class gets no more retries
     when two engines in a row flag it: no engine writes compilable Java for the call-site and
     meta-class code of groovyc, and each engine gives a different first error for it (#101).
     A flagged or stubbed (#160) file of an inner class that the engine wrote apart from its outer
@@ -1779,7 +1779,9 @@ def _apply_hold(
             plan = plans[top(key)]
             f = plan.new.get(key)
             if f is None or f.path != rel or plan.chosen.get(key) is not f:
-                if is_flagged and key in held.files and _is_flagged(held.files[key]):  # only a flagged file (#216)
+                if is_flagged and key in held.files and (  # a held flag or stub, not a passed file (#216)
+                    _is_flagged(held.files[key]) or held.files[key].stub is not None
+                ):
                     settle(key, result)
                 p.unlink()  # the held file of its class stays, or a chosen file nests its class
             elif plan.done:
