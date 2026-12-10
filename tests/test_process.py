@@ -4605,6 +4605,36 @@ def test_a_class_with_an_empty_file_that_no_file_holds_counts_as_missing(make_ja
     assert report.missing_classes == 1 and report.partial
 
 
+def test_a_lost_class_of_a_versions_folder_is_not_counted_as_missing(make_jar, tmp_path: Path):
+    """The base A and A$1 are fine. The A of META-INF/versions/9 does not nest its A$1, and its engine wrote an
+    empty file of that A$1, so no file holds it. missing_classes does not count a class of META-INF/versions/N, as
+    for a versions class that no engine writes (#210)."""
+    v9 = "META-INF/versions/9/"
+    jar = make_jar("app.jar", {f"{root}com/x/{n}.class": _class_header(52) for root in ("", v9) for n in ("A", "A$1")})
+    ctx = make_ctx(tmp_path, writing_runner({"vineflower": {
+        _A: "class A { /* vf */ }", v9 + _A: "class A { /* vf v9 */ }", v9 + _A1: "",
+    }}), checker=marker_checker(), writer=MirrorWriter(tmp_path / "out"))
+    report, _ = process_artifact(Artifact(jar, "app.jar", ArtifactKind.ARCHIVE), ctx)
+    out = tmp_path / "out/app.jar"
+    assert {p.relative_to(out).as_posix() for p in out.rglob("*.java")} == {_A, v9 + _A}
+    assert report.missing_classes == 0
+
+
+def test_a_class_with_two_copies_and_empty_files_counts_as_one_missing_class(make_jar, tmp_path: Path):
+    """The war has A and A$1 at the root and under WEB-INF/classes (#107). Vineflower wrote an empty file of each A
+    and a clean file of each A$1, and no later engine writes A. The two copies of A are one missing class: the key of
+    the WEB-INF/classes copy loses its container root in the count (#210)."""
+    web = "WEB-INF/classes/"
+    jar = make_jar("app.jar", {f"{root}com/x/{n}.class": _class_header(52) for root in ("", web) for n in ("A", "A$1")})
+    ctx = make_ctx(tmp_path, writing_runner({"vineflower": {
+        _A: "", _A1: "class A$1 { /* vf */ }", web + _A: "", web + _A1: "class A$1 { /* vf web */ }",
+    }}), checker=marker_checker(), writer=MirrorWriter(tmp_path / "out"))
+    report, _ = process_artifact(Artifact(jar, "app.jar", ArtifactKind.ARCHIVE), ctx)
+    out = tmp_path / "out/app.jar"
+    assert {p.relative_to(out).as_posix() for p in out.rglob("*.java")} == {_A1, web + _A1}
+    assert report.missing_classes == 1
+
+
 def test_a_family_waits_while_a_class_has_no_file(make_jar, tmp_path: Path):
     """Vineflower wrote a clean A, a flagged A$1, and an empty A$2. CFR wrote a flagged A that nests A$2, and a clean
     A$1. The plan keeps the A of Vineflower and takes the A$1 of CFR, so no chosen file holds A$2: the family is not

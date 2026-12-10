@@ -2205,9 +2205,10 @@ def _retry_missing_classes(
                 _drop(dest)
     finally:
         _finish_held(artifact.rel, ctx, report, held)  # also when a retry raises: the held files are not lost
-    # an inner class with an empty engine file that no file of the output holds is missing too (#210)
+    # an inner class with an empty engine file that no file of the output holds is missing too (#210); a class of
+    # META-INF/versions/N is no expected stem, so it does not count, as for a versions class that no engine writes
     lost = {_strip_container(k) for ks in held.lost.values() for k in ks if k in held.empty}
-    report.missing_classes = len(missing | lost)
+    report.missing_classes = len(missing | {k for k in lost if not k.startswith("META-INF/versions/")})
 
 
 def _decompile(artifact: Artifact, target: Path, ctx: Ctx, report: ArtifactReport) -> None:
