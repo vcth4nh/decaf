@@ -4061,6 +4061,20 @@ def test_an_unchecked_inner_file_does_not_replace_the_flagged_file_that_it_nests
     assert written == {_A: "class A { /* ff, nests A$1 and A$1$1 */ }"} and report.flagged == []
 
 
+def test_a_held_file_goes_when_the_plan_chooses_a_new_file_of_its_own_class(make_jar, tmp_path: Path):
+    """Vineflower wrote a clean A, and a flagged A$1 and a stubbed A$1$1 apart. The unchecked A$1 of CFR nests A$1$1:
+    it replaces the two held files as a group, because the stub of A$1$1 is a known loss (_replaces). The new A$1
+    takes the key of the held A$1, so the held A$1 goes and is no spare, also when the new A$1 is unchecked: a spare
+    key at the end of the chain would drop the new A$1, and A$1 and A$1$1 would be lost (#214)."""
+    stub = "class A$1$1 {\n   void m() {\n      // $VF: Couldn't be decompiled\n   }\n}\n"
+    report, written = _run_deep(make_jar, tmp_path, {
+        "vineflower": {_A: "class A { /* vf */ }", _A1: "class A$1 {} // FLAG vf", _A11: stub},
+        "cfr": {_A: "class A { /* cfr */ }", _A1: "class A$1 {} // ENV cfr, nests A$1$1"},
+    })
+    assert written == {_A: "class A { /* vf */ }", _A1: "class A$1 {} // ENV cfr, nests A$1$1"}
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr"]
+
+
 @pytest.mark.parametrize("files, expected", [
     ({"vineflower": {_A1: _A1_VF}, "cfr": {_A: "class A {} // FLAG cfr"}}, {_A: "class A {} // FLAG cfr"}),
     ({"vineflower": {_A1: _A1_VF}, "cfr": {_A: _CFR_STUB}}, {_A: _CFR_STUB}),
