@@ -1516,10 +1516,11 @@ def _plan_family(
     loss, as a stub is. Below a class without a file, each class of the family is a loss too, unless a file below
     holds it (#215). With replace=False, nothing replaces a held file. A class without a held file takes the
     file of this output, also a stubbed or flagged one: it fills the gap. A held file that is not chosen goes when a
-    chosen file of this output replaced the held file of its class or of an outer class, except a flagged file
-    without a stub that an unchecked chosen file of another class nests (#99, #214), and except a file that holds a
-    class that no chosen file holds (#210). The other held files that are not chosen are spares. A spare is kept
-    when it holds a class that no chosen file holds, and the family is not done while such a class is left (#210).
+    chosen file of this output replaced the held file of its class or of the nearest chosen class above it, except
+    a flagged file without a stub that an unchecked chosen file of another class nests (#99, #214), and except a
+    file that holds a class that no chosen file holds (#210). The other held files that are not chosen are spares.
+    A spare is kept when it holds a class that no chosen file holds, and the family is not done while such a class
+    is left (#210).
     """
     fresh = {id(f) for f in new.values()}
     memo: dict[str, dict[str, _HeldFile]] = {}
@@ -1599,7 +1600,7 @@ def _plan_family(
             (_is_flagged(f) and f.stub is None and _is_unchecked(chosen[h]))  # no flag for an unchecked file (#99)
             or any(holds(k, g) for g in lost[family])  # the only body of a class that no chosen file holds (#210)
         )):
-            drop.add(k)  # a file of this output replaced the held file of its class or of an outer class (#214)
+            drop.add(k)  # this output replaced the held file of its class or of the nearest chosen class above (#214)
         else:
             spares.add(k)  # the other held files that are not chosen wait until the family is done
     done = family in chosen and not lost[family] and not any(
@@ -1660,15 +1661,15 @@ def _apply_hold(
     file, from the held files and the files of the output (#159). A class that is top-level for the
     JVM (_read_parents) has no file of another class that holds it. The held files that a chosen
     file nests wait as spares, unless a chosen file of the output replaced the held file of their
-    class or of an outer class. A held flagged file without a stub stays a spare when the chosen
-    file of another class that nests it is unchecked (#99, #214), and so does a held file that
-    holds a class that no chosen file holds (#210). The family is done when each class has a file
-    that holds it, no chosen file has a stub or a flag, and no unchecked chosen file nests a flagged
-    spare without a stub (#210). Then the chosen files go out, the spares go, and the outer class
-    gets no more retries. A spare that holds a class that no chosen file holds stays: if the family
-    is not done at the end of the chain, it goes out with the chosen files, and its class is then in
-    two files (#210). Only a held file of an inner class whose family does not wait still follows
-    the rule of one file.
+    class or of the nearest chosen class above it. A held flagged file without a stub stays a spare
+    when the chosen file of another class that nests it is unchecked (#99, #214), and so does a held
+    file that holds a class that no chosen file holds (#210). The family is done when each class has
+    a file that holds it, no chosen file has a stub or a flag, and no unchecked chosen file nests a
+    flagged spare without a stub (#210). Then the chosen files go out, the spares go, and the outer
+    class gets no more retries. A spare that holds a class that no chosen file holds stays: if the
+    family is not done at the end of the chain, it goes out with the chosen files, and its class is
+    then in two files (#210). Only a held file of an inner class whose family does not wait still
+    follows the rule of one file.
     """
     if held.copies is None:
         held.copies = _copied_keys(source)

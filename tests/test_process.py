@@ -4081,8 +4081,9 @@ _A2_STUB = _VF_STUB.replace("class A", "class A$2")
 def test_a_flagged_held_file_that_a_passed_file_replaced_does_not_come_back(make_jar, tmp_path: Path):
     """Vineflower wrote a clean A, a stubbed A$2, and a flagged A$1$1. The clean A of CFR nests A$1$1 and passes the
     check, so it replaces the flagged A$1$1; the stub of A$2 keeps the family waiting. Procyon wrote a clean A that
-    nests A$2, a clean A$1, and an unchecked A$1$1: its files replace the stub and go out. Before, the flagged A$1$1
-    stayed as a spare, it kept its class against the unchecked file of Procyon, and the stub went out (#214)."""
+    nests A$2, a clean A$1, and an unchecked A$1$1: its files replace the stub and go out, as on main. A rule that
+    drops a held file only when the plan chose a file for its own class would keep the flagged A$1$1 as a spare: it
+    would keep its class against the unchecked file of Procyon, and the stub would go out (#214)."""
     report, written, _ = _run_family(make_jar, tmp_path, {
         "vineflower": {_A: "class A { /* vf */ }", _A2: _A2_STUB, _A11: "class A$1$1 {} // FLAG vf"},
         "cfr": {_A: "class A { /* cfr, nests A$1 and A$1$1 */ }", _A2: "class A$2 {} // FLAG cfr"},
@@ -4101,8 +4102,8 @@ def test_a_flagged_held_file_that_a_passed_file_replaced_does_not_hold_its_famil
     """Vineflower flagged A and A$1 and wrote a stubbed A$2. The clean A of CFR nests A$1 and passes the check, so it
     replaces the flagged A$1; its flagged A$2 does not replace the stub. The unchecked A of Fernflower replaces the
     clean A and the stub. The flagged A$1 went for a file that passed, so it does not hold the family: the retries
-    stop at Fernflower. Before, the flagged A$1 stayed as a spare below the unchecked A, and Procyon and JD ran
-    (#214)."""
+    stop at Fernflower, as on main. A rule that drops a held file only when the plan chose a file for its own class
+    would keep the flagged A$1 as a spare below the unchecked A, and Procyon and JD would run (#214)."""
     report, written, _ = _run_family(make_jar, tmp_path, {
         "vineflower": {_A: "class A {} // FLAG vf", _A1: "class A$1 {} // FLAG vf", _A2: _A2_STUB},
         "cfr": {_A: "class A { /* cfr, nests A$1 */ }", _A2: "class A$2 {} // FLAG cfr"},
