@@ -1619,8 +1619,10 @@ def _apply_hold(
     """Hold back the stubbed (#96) and flagged (#99) files of one output; returns the flagged count.
 
     empty: the rels of the empty files that _hold_output deleted; their classes count as written apart (#159).
-    complete: False for the output of an engine that timed out. Then a class with a held file and no file in the
-    output can be a class that the engine did not reach, so no file of the output nests it (#212).
+    complete: False for the output of a class retry of Vineflower, Fernflower, or JD that timed out. These engines
+    read the folder and can write an inner class apart after the file of its outer class, so a class with a held
+    file and no file in such an output can be a class that the engine did not reach: no file of the output nests it
+    (#212). CFR and Procyon get only the top-level classes of the folder, so they never write an inner class apart.
 
     Files match by _held_key; each copy of a class that the source has at two places keeps
     its container root in its key, so no copy replaces or deletes the other. A retry file
@@ -1829,7 +1831,8 @@ def _hold_output(
     Empty source files are no output (Fernflower writes one when a whole class fails),
     so they go (#96), but the engine wrote their classes apart (#159). An empty file of an
     inner class holds its family, as a stub does (#210). Then the stub scan and the compile
-    check decide what to hold. complete: False when the engine timed out (#212), see _apply_hold.
+    check decide what to hold. complete: False when a class retry of an engine that reads the
+    folder timed out (#212), see _apply_hold.
     """
     empty = []
     for p in list(tree.rglob("*")):
@@ -2176,8 +2179,9 @@ def _retry_missing_classes(
                 if engines.PROCESSES.closed:  # Ctrl-C: no file of the killed retry goes out (#112)
                     report.attempts.append(_attempt(name, "class", res, res.java_files, [], heap))
                     break
-                found, flagged = _hold_output(
-                    dest, name, artifact, source, ctx, held, heap, complete=not res.timed_out,
+                found, flagged = _hold_output(  # only an engine that reads a folder writes inner classes apart (#212)
+                    dest, name, artifact, source, ctx, held, heap,
+                    complete=not res.timed_out or name not in engines.NATIVE_DIR_ENGINES,
                 ) if res.java_files > 0 else ([], 0)
                 report.attempts.append(_attempt(name, "class", res, res.java_files, found, heap, flagged))
                 if res.java_files > 0:
@@ -2262,9 +2266,7 @@ def _decompile_source(artifact: Artifact, source: Path, expected: set[str], ctx:
             if engines.PROCESSES.closed:  # Ctrl-C: the killed engine can leave a cut-off file (#112)
                 report.attempts.append(_attempt(name, "archive", res, res.java_files, [], heap))
                 break
-            found, flagged = _hold_output(
-                dest, name, artifact, source, ctx, held, heap, complete=not res.timed_out,
-            ) if res.java_files > 0 else ([], 0)
+            found, flagged = _hold_output(dest, name, artifact, source, ctx, held, heap) if res.java_files > 0 else ([], 0)
             report.attempts.append(_attempt(name, "archive", res, res.java_files, found, heap, flagged))
             if res.java_files > 0:
                 java, collisions = ctx.writer.add_tree(dest, artifact.rel)

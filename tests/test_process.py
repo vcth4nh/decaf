@@ -3927,26 +3927,44 @@ def _run_timed_out(make_jar, tmp_path: Path, files: dict[str, dict[str, str]], e
 
 
 def test_a_timed_out_retry_output_does_not_show_that_its_file_nests_a_held_class(make_jar, tmp_path: Path):
-    """Vineflower wrote an empty A and a clean A$1 apart. CFR got the retry of A, wrote A, and timed out before it
-    wrote A$1. Its output is not complete, so the absent file of A$1 does not show that its A nests A$1: the held A$1
-    of Vineflower stays. Before, the plan took A$1 as nested, and the held A$1 went: a silent loss (#212)."""
+    """Vineflower wrote an empty A and a clean A$1 apart. CFR wrote nothing. Fernflower got the retry of A, wrote A,
+    and timed out before it wrote A$1: it reads the folder and can write an inner class apart after its outer class.
+    Its output is not complete, so the absent file of A$1 does not show that its A nests A$1: the held A$1 of
+    Vineflower stays. Before, the plan took A$1 as nested, and the held A$1 went: a silent loss (#212)."""
     report, written = _run_timed_out(make_jar, tmp_path, {
-        "vineflower": {_A: "", _A1: _A1_VF}, "cfr": {_A: "class A { /* cfr, cut off */ }"},
-    }, "cfr")
-    assert written == {_A: "class A { /* cfr, cut off */ }", _A1: _A1_VF}
-    assert [(a.engine, a.timed_out) for a in report.attempts] == [("vineflower", False), ("cfr", True)]
+        "vineflower": {_A: "", _A1: _A1_VF}, "fernflower": {_A: "class A { /* ff, cut off */ }"},
+    }, "fernflower")
+    assert written == {_A: "class A { /* ff, cut off */ }", _A1: _A1_VF}
+    assert [(a.engine, a.timed_out) for a in report.attempts] == [
+        ("vineflower", False), ("cfr", False), ("fernflower", True),
+    ]
     assert report.missing_classes == 0
 
 
-def test_a_timed_out_output_loses_no_class_by_the_timeout(make_jar, tmp_path: Path):
-    """Vineflower timed out after it wrote a flagged A, and no file of the family is held. The timeout makes no
-    class of the family a loss of its A, so the unchecked A of CFR does not replace the flagged A (#99): it gives
-    no file to a class. The flagged A goes out at the end, and the report lists it (#212)."""
+def test_a_timed_out_class_retry_of_cfr_replaces_the_held_files_that_its_file_nests(make_jar, tmp_path: Path):
+    """Vineflower wrote a clean A and a flagged A$1 apart. The class retry of CFR wrote a clean A that nests A$1 and
+    timed out on another class. CFR gets only the top-level classes of a folder, so it never writes an inner class
+    apart, and its A holds A$1 as with no timeout: the A of CFR goes out alone (#212)."""
     report, written = _run_timed_out(make_jar, tmp_path, {
-        "vineflower": {_A: "class A {} // FLAG vf"}, "cfr": {_A: "class A {} // ENV cfr"},
-    }, "vineflower", names=("A", "A$1", "A$2"))
-    assert written == {_A: "class A {} // FLAG vf"}
-    assert [f["path"] for f in report.flagged] == [_A]
+        "vineflower": {_A: "class A { /* vf */ }", _A1: "class A$1 {} // FLAG vf"},
+        "cfr": {_A: "class A { /* cfr, nests A$1 */ }"},
+    }, "cfr")
+    assert written == {_A: "class A { /* cfr, nests A$1 */ }"}
+    assert [(a.engine, a.timed_out) for a in report.attempts] == [("vineflower", False), ("cfr", True)]
+    assert report.flagged == []
+
+
+def test_a_timed_out_output_loses_no_class_by_the_timeout(make_jar, tmp_path: Path):
+    """Vineflower flagged A and A$1 apart; A$2 has no file and no held file. The retry of Fernflower wrote a clean A
+    and timed out. The timeout keeps only the held A$1 apart from the A of Fernflower, so its A still nests A$2 and
+    loses no class: it replaces the flagged A. The clean A$1 of Procyon then replaces the flagged A$1 (#212)."""
+    report, written = _run_timed_out(make_jar, tmp_path, {
+        "vineflower": {_A: "class A {} // FLAG vf", _A1: "class A$1 {} // FLAG vf"},
+        "fernflower": {_A: "class A { /* ff, cut off */ }"},
+        "procyon": {_A1: "class A$1 { /* procyon */ }"},
+    }, "fernflower", names=("A", "A$1", "A$2"))
+    assert written == {_A: "class A { /* ff, cut off */ }", _A1: "class A$1 { /* procyon */ }"}
+    assert report.flagged == [] and report.missing_classes == 0
 
 
 @pytest.mark.parametrize("fernflower, expected, engines", [
