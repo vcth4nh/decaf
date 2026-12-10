@@ -1495,7 +1495,7 @@ class _FamilyPlan:
 
     new: dict[str, _HeldFile]  # the files of the output, by key
     chosen: dict[str, _HeldFile]  # key -> the file, held or new, that holds its class
-    drop: set[str]  # the held keys whose files a better file replaced
+    drop: set[str]  # the held keys whose class a chosen file of this output holds in place of a held file (#214)
     spares: set[str]  # the other held keys that a chosen file nests: they wait until the family is done
     done: bool  # the files of the family can go out, and its outer class gets no more retries
     keep: set[str]  # the spares that hold a class that no chosen file holds: they go out at the end (#210)
@@ -1515,9 +1515,11 @@ def _plan_family(
     files that it needs replace the files that go, as for one file (_replaces): a class that no file holds is a
     loss, as a stub is. Below a class without a file, each class of the family is a loss too, unless a file below
     holds it (#215). With replace=False, nothing replaces a held file. A class without a held file takes the
-    file of this output, also a stubbed or flagged one: it fills the gap. A held file that is not chosen and that a
-    chosen file nests is a spare. A spare is kept when it holds a class that no chosen file holds, and the family is
-    not done while such a class is left (#210).
+    file of this output, also a stubbed or flagged one: it fills the gap. A held file that is not chosen goes when a
+    chosen file of this output replaced the held file of its class or of an outer class, except a flagged file
+    without a stub that an unchecked chosen file of another class nests (#99, #214). The other held files that are
+    not chosen are spares. A spare is kept when it holds a class that no chosen file holds, and the family is not
+    done while such a class is left (#210).
     """
     fresh = {id(f) for f in new.values()}
     memo: dict[str, dict[str, _HeldFile]] = {}
@@ -1525,7 +1527,6 @@ def _plan_family(
     units: dict[int, dict[str, list[str]]] = {}  # id of a peers set -> its units, made once
     unnested = {k for k, parent in parents.items() if parent is None}
     walks: dict[str, bool] = {}  # the memo of _keys_above
-    replaced: dict[str, set[str]] = {}  # key -> the keys of the files that its better files replaced (#214)
     # all classes of the family: below a class without a file, each class is a gap unless a file holds it (#215)
     every = frozenset(
         parents.keys() | olds.keys() | new.keys() | {family}
@@ -1563,7 +1564,6 @@ def _plan_family(
                 gone = [f for k, f in keep.items() if take.get(k) is not f]
                 if replace and _replaces(came, gone, fresh, bool(take_gaps - kept_gaps), bool(kept_gaps - take_gaps)):
                     out, gaps = take, take_gaps
-                    replaced[key] = {k for k, f in keep.items() if take.get(k) is not f}
                 else:
                     out, gaps = keep, kept_gaps
             memo[key], lost[key] = out, gaps
@@ -1575,17 +1575,18 @@ def _plan_family(
         """The chosen key whose file holds the class k: the nearest chosen key at k or above it."""
         return next((a for a in (k, *_keys_above(k, parents, walks)) if a in chosen), None)
 
-    # a replacement counts only when the plan chose the files of its key: a file that is not chosen replaces nothing
-    gone = {k for key, keys in replaced.items() if chosen.get(key) is memo[key][key] for k in keys}
     drop: set[str] = set()
     spares: set[str] = set()
     for k, f in olds.items():
         if chosen.get(k) is f:
             continue
-        if k in gone:
-            drop.add(k)  # a better file replaced the held file of its class or of an outer class
+        h = holder(k)
+        if h is not None and id(chosen[h]) in fresh and h in olds and not (
+            h != k and _is_flagged(f) and f.stub is None and _is_unchecked(chosen[h])
+        ):  # an unchecked file does not replace a flagged file that it nests (#99, #214)
+            drop.add(k)  # a file of this output replaced the held file of its class or of an outer class
         else:
-            spares.add(k)  # a chosen file nests its class: the file is no loss until the family is done (#214)
+            spares.add(k)
     done = family in chosen and not lost[family] and not any(
         f.stub is not None or _is_flagged(f) for f in chosen.values()
     ) and not any(
@@ -1645,15 +1646,15 @@ def _apply_hold(
     retry. In a family that waits, each class has one file: _plan_family chooses it, as for one
     file, from the held files and the files of the output (#159). A class that is top-level for the
     JVM (_read_parents) has no file of another class that holds it. The held files that a chosen
-    file nests wait as spares, unless a chosen file replaced the file of their class or of an outer
-    class, as for one file (_replaces). Thus a held flagged file that an unchecked file nests stays a
-    spare, and the family waits for a file that passes (#214). The family is done when each class
-    has a file that holds it, no chosen file has a stub or a flag, and no unchecked chosen file nests
-    a flagged spare without a stub (#210). Then the chosen files go out, the spares go, and the outer
-    class gets no more retries. A spare that holds a class that no chosen file holds stays: if the
-    family is not done at the end of the chain, it goes out with the chosen files, and its class is
-    then in two files (#210). Only a held file of an inner class whose family does not wait still
-    follows the rule of one file.
+    file nests wait as spares, unless a chosen file of the output replaced the held file of their
+    class or of an outer class. A held flagged file without a stub stays a spare when the chosen
+    file that nests it is unchecked (#99), so the family waits for a file that passes (#214). The
+    family is done when each class has a file that holds it, no chosen file has a stub or a flag,
+    and no unchecked chosen file nests a flagged spare without a stub (#210). Then the chosen files
+    go out, the spares go, and the outer class gets no more retries. A spare that holds a class that
+    no chosen file holds stays: if the family is not done at the end of the chain, it goes out with
+    the chosen files, and its class is then in two files (#210). Only a held file of an inner class
+    whose family does not wait still follows the rule of one file.
     """
     if held.copies is None:
         held.copies = _copied_keys(source)

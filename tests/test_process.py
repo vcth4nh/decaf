@@ -4000,6 +4000,35 @@ def test_a_held_file_stays_a_spare_when_a_file_that_the_plan_does_not_choose_is_
     assert report.flagged == [] and report.missing_classes == 0
 
 
+def test_an_unchecked_file_that_replaces_a_stub_does_not_replace_the_flagged_inner_file_of_the_same_output(
+    make_jar, tmp_path: Path,
+):
+    """Vineflower wrote a stubbed A and a flagged A$1 apart. The unchecked A of CFR nests A$1: it replaces the stub
+    (a known loss), but not the flagged A$1 (#99), so the family waits, and the clean A of Fernflower goes out.
+    Before, the unchecked A of CFR went out, and the row listed no flagged file (#214)."""
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A: _VF_STUB, _A1: "class A$1 {} // FLAG vf"},
+        "cfr": {_A: "class A {} // ENV cfr, nests A$1"},
+        "fernflower": {_A: "class A { /* ff, nests A$1 */ }"},
+    })
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr", "fernflower"]
+    assert written == {_A: "class A { /* ff, nests A$1 */ }"} and report.flagged == [] and report.stubs == []
+
+
+def test_an_unchecked_inner_file_does_not_replace_the_flagged_file_that_it_nests(make_jar, tmp_path: Path):
+    """Vineflower wrote a stubbed A and a flagged A$1$1 apart. CFR wrote a clean A and an unchecked A$1 apart that
+    nests A$1$1. The clean A replaces the stub, but the unchecked A$1 does not replace the flagged A$1$1 (#99), so the
+    family waits, and the A of Fernflower that nests all goes out. Before, the stub let the group of files replace
+    the flagged file too, and the unchecked A$1 went out with no flag in the row (#214)."""
+    report, written = _run_deep(make_jar, tmp_path, {
+        "vineflower": {_A: _VF_STUB, _A11: "class A$1$1 {} // FLAG vf"},
+        "cfr": {_A: "class A { /* cfr */ }", _A1: "class A$1 {} // ENV cfr, nests A$1$1"},
+        "fernflower": {_A: "class A { /* ff, nests A$1 and A$1$1 */ }"},
+    })
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr", "fernflower"]
+    assert written == {_A: "class A { /* ff, nests A$1 and A$1$1 */ }"} and report.flagged == []
+
+
 @pytest.mark.parametrize("files, expected", [
     ({"vineflower": {_A1: _A1_VF}, "cfr": {_A: "class A {} // FLAG cfr"}}, {_A: "class A {} // FLAG cfr"}),
     ({"vineflower": {_A1: _A1_VF}, "cfr": {_A: _CFR_STUB}}, {_A: _CFR_STUB}),
