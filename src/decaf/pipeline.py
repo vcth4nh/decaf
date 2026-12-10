@@ -1495,7 +1495,7 @@ class _FamilyPlan:
 
     new: dict[str, _HeldFile]  # the files of the output, by key
     chosen: dict[str, _HeldFile]  # key -> the file, held or new, that holds its class
-    drop: set[str]  # the held keys whose class a chosen file of this output holds in place of a held file (#214)
+    drop: set[str]  # the held keys for which the plan chose a file of this output (#214)
     spares: set[str]  # the other held keys that a chosen file nests: they wait until the family is done
     done: bool  # the files of the family can go out, and its outer class gets no more retries
     keep: set[str]  # the spares that hold a class that no chosen file holds: they go out at the end (#210)
@@ -1515,11 +1515,10 @@ def _plan_family(
     files that it needs replace the files that go, as for one file (_replaces): a class that no file holds is a
     loss, as a stub is. Below a class without a file, each class of the family is a loss too, unless a file below
     holds it (#215). With replace=False, nothing replaces a held file. A class without a held file takes the
-    file of this output, also a stubbed or flagged one: it fills the gap. A held file that is not chosen goes when a
-    chosen file of this output replaced the held file of its class or of an outer class, except a flagged file
-    without a stub that an unchecked chosen file of another class nests (#99, #214). The other held files that are
-    not chosen are spares. A spare is kept when it holds a class that no chosen file holds, and the family is not
-    done while such a class is left (#210).
+    file of this output, also a stubbed or flagged one: it fills the gap. A held file goes at once only when the
+    plan chose a file of this output for its own class (#214). Each other held file that is not chosen is a spare:
+    it waits until the family is done, and a later plan can choose it again. A spare is kept when it holds a class
+    that no chosen file holds, and the family is not done while such a class is left (#210).
     """
     fresh = {id(f) for f in new.values()}
     memo: dict[str, dict[str, _HeldFile]] = {}
@@ -1588,13 +1587,10 @@ def _plan_family(
     for k, f in olds.items():
         if chosen.get(k) is f:
             continue
-        h = holder(k)
-        if h is not None and id(chosen[h]) in fresh and h in olds and not (
-            h != k and _is_flagged(f) and f.stub is None and _is_unchecked(chosen[h])
-        ):  # an unchecked file does not replace a flagged file that it nests (#99, #214)
-            drop.add(k)  # a file of this output replaced the held file of its class or of an outer class
+        if k in chosen:
+            drop.add(k)  # the plan chose a file of this output for its class (#214)
         else:
-            spares.add(k)
+            spares.add(k)  # it waits until the family is done, and a later plan can choose it again
     done = family in chosen and not lost[family] and not any(
         f.stub is not None or _is_flagged(f) for f in chosen.values()
     ) and not any(
@@ -1655,10 +1651,10 @@ def _apply_hold(
     outer class, so no file of an inner class goes out alone (#150). Then the outer class gets a
     retry. In a family that waits, each class has one file: _plan_family chooses it, as for one
     file, from the held files and the files of the output (#159). A class that is top-level for the
-    JVM (_read_parents) has no file of another class that holds it. The held files that a chosen
-    file nests wait as spares, unless a chosen file of the output replaced the held file of their
-    class or of an outer class. A held flagged file without a stub stays a spare when the chosen
-    file that nests it is unchecked (#99), so the family waits for a file that passes (#214). The
+    JVM (_read_parents) has no file of another class that holds it. A held file goes at once only
+    when the plan chose a file of the output for its own class. The other held files that a chosen
+    file nests wait as spares, and a later plan can choose them again. Thus a held flagged file that
+    an unchecked file nests keeps the family waiting for a file that passes (#99, #214). The
     family is done when each class has a file that holds it, no chosen file has a stub or a flag,
     and no unchecked chosen file nests a flagged spare without a stub (#210). Then the chosen files
     go out, the spares go, and the outer class gets no more retries. A spare that holds a class that

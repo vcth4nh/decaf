@@ -4313,6 +4313,43 @@ def test_a_spare_that_holds_a_class_without_a_file_goes_out_at_the_end_of_the_ch
     assert report.missing_classes == 0
 
 
+@pytest.mark.parametrize("cfr", [_CFR_STUB, "class A {} // FLAG cfr", "class A {} // ENV cfr"],
+                         ids=["stub", "flag", "unchecked"])
+def test_a_kept_spare_stays_when_a_later_file_replaces_the_held_file_of_its_outer_class(
+    make_jar, tmp_path: Path, cfr,
+):
+    """The A$1 of Vineflower holds the only body of A$1$1: CFR and Fernflower wrote empty files of A$1$1. The clean A
+    of Fernflower replaces the held A of CFR (a stub, a flag, or unchecked) and nests A$1, but the plan chose no file
+    of this output for A$1, so the A$1 of Vineflower stays a kept spare and goes out at the end of the chain. Before,
+    a held file below a replaced file went too, and A$1$1 was lost (#210, #214)."""
+    report, written = _run_deep(make_jar, tmp_path, {
+        "vineflower": {_A1: "class A$1 { /* vf, nests A$1$1 */ }"},
+        "cfr": {_A: cfr, _A11: ""},
+        "fernflower": {_A: "class A { /* ff, nests A$1 */ }", _A11: ""},
+    })
+    assert written == {_A: "class A { /* ff, nests A$1 */ }", _A1: "class A$1 { /* vf, nests A$1$1 */ }"}
+    assert report.missing_classes == 0
+
+
+def test_a_spare_below_a_replaced_outer_file_lets_a_later_clean_outer_file_win(make_jar, tmp_path: Path):
+    """The clean A$1 and the flagged A$2 of Vineflower wait as spares below the stubbed A of CFR. The unchecked A of
+    Fernflower replaces the stub and nests A$1 and A$2, so the flagged spare A$2 keeps the family waiting (#99). The
+    plan chose no file of this output for A$1, so the clean A$1 of Vineflower stays a spare. Procyon wrote a clean
+    A, an empty A$1, and a clean A$2: with the spare, its A loses no class, and it replaces the unchecked A. Before,
+    the clean spare went with the stub, the A of Procyon lost A$1, and the unchecked A went out (#214)."""
+    report, written, _ = _run_family(make_jar, tmp_path, {
+        "vineflower": {_A1: "class A$1 { /* vf */ }", _A2: "class A$2 {} // FLAG vf"},
+        "cfr": {_A: _CFR_STUB},
+        "fernflower": {_A: "class A {} // ENV ff, nests A$1 and A$2"},
+        "procyon": {_A: "class A { /* procyon */ }", _A1: "", _A2: "class A$2 { /* procyon */ }"},
+    })
+    assert [a.engine for a in report.attempts] == ["vineflower", "cfr", "fernflower", "procyon"]
+    assert written == {
+        _A: "class A { /* procyon */ }", _A1: "class A$1 { /* vf */ }", _A2: "class A$2 { /* procyon */ }",
+    }
+    assert report.flagged == [] and report.unchecked == [] and report.missing_classes == 0
+
+
 def test_a_spare_does_not_hold_a_class_that_its_engine_wrote_apart(make_jar, tmp_path: Path):
     """Vineflower wrote A$1 and an empty file of A$1$1, so its A$1 does not hold A$1$1. The A of CFR nests A$1 and not
     A$1$1, so no file holds A$1$1, and the A$1 of Vineflower is a spare that holds nothing: it goes at the end, and
