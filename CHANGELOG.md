@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-11
+
 ### Fixed
 
 - A network failure that decided nothing made the row partial (#180). decaf
@@ -1149,7 +1151,8 @@ First public release.
 - Exit codes: `0` all succeeded · `1` some failed · `2` usage/environment
   error · `130` interrupted.
 
-[Unreleased]: https://github.com/vcth4nh/decaf/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/vcth4nh/decaf/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/vcth4nh/decaf/releases/tag/v1.13.0
 [1.12.0]: https://github.com/vcth4nh/decaf/releases/tag/v1.12.0
 [1.11.0]: https://github.com/vcth4nh/decaf/releases/tag/v1.11.0
 [1.10.0]: https://github.com/vcth4nh/decaf/releases/tag/v1.10.0
