@@ -59,14 +59,21 @@ limits retries for these cases:
   across engines without yielding compilable Java.
 - **Detached inner classes:** an engine may write an old bytecode inner class
   as a separate file such as `XStream$1.java`. Errors involving synthetic names
-  such as `this$0` are noted. Other errors or a stub retry the outer class so
+  such as `this$0` are noted. Other errors, a stub, or an empty file (Fernflower
+  writes one for a class that fails as a whole) retry the outer class so
   another engine can nest it correctly. The files are held together during
   retries to avoid duplicate output, also when the engine wrote no file of
   the outer class. Each class keeps the file of the earliest engine, unless
   that file has a stub or a flag, or is `unchecked`, and a later file is
   better. A file of the outer class also covers each inner class that its
   engine did not write apart, except a class that is top-level in the
-  bytecode, such as the module class of a Scala object.
+  bytecode, such as the module class of a Scala object. When a class retry of
+  Vineflower, Fernflower, or JD times out, a file of its output does not
+  cover an inner class that has a held file. The retries go on while a class
+  has no file. If no engine writes one, a held file of an inner class that
+  holds the only body of such a class goes out too, so its own class can be
+  in two files. An inner class with an empty file that no output file holds
+  counts in `missing_classes`.
 
 ## Cost and controls
 

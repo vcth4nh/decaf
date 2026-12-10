@@ -1255,7 +1255,7 @@ class _Held:
     root: Path | None = None  # a _tmp_dir, made at the first held file
     files: dict[str, _HeldFile] = field(default_factory=dict)  # key -> held file
     written: set[str] = field(default_factory=set)  # keys of the files that went to the writer
-    checks: dict[str, _HeldFile] = field(default_factory=dict)  # key -> the written file and its check result
+    checks: dict[str, _HeldFile] = field(default_factory=dict)  # output path -> the file and its check result (#211)
     firsts: dict[str, str] = field(default_factory=dict)  # key -> the first error of its newest flagged file
     settled: set[str] = field(default_factory=set)  # keys that get no more retries (#108)
     versions: dict[str, int] | None = None  # key -> class major version, read once
@@ -1263,10 +1263,12 @@ class _Held:
     copies: set[str] | None = None  # the _copied_keys of the source, read once
     roots: list[Path] | None = None  # the _tree_roots of a class folder, read once
     waiting: set[str] = field(default_factory=set)  # outer classes whose held family waits for a retry (#101, #150)
-    nests: dict[str, set[str]] = field(default_factory=dict)  # outer class -> its spares: a chosen file nests them (#159)
+    nests: dict[str, set[str]] = field(default_factory=dict)  # outer class -> the spares that go at the end (#210)
     tops: dict[str, str] = field(default_factory=dict)  # key -> the key of its outer class, a cache for _apply_hold
-    names: dict[str, str] | None = None  # key -> its class entry in the source, read once (#159)
-    parents: dict[str, dict[str, str | None]] = field(default_factory=dict)  # family -> _read_parents of its keys
+    names: dict[str, str] | None = None  # key -> its class entry in the source, read once with no fail (#159, #217)
+    parents: dict[str, dict[str, str | None]] = field(default_factory=dict)  # family -> _read_parents (#217)
+    empty: set[str] = field(default_factory=set)  # keys of the classes for which an engine wrote an empty file (#210)
+    lost: dict[str, frozenset[str]] = field(default_factory=dict)  # waiting family -> its classes no file holds (#210)
 
     def stems(self, settled: bool = True) -> set[str]:
         """The class stems of the held files: a copy's key loses its container root (#107).
@@ -1442,14 +1444,20 @@ def _read_parents(source: Path, families: set[str], held: _Held, top: Callable[[
     classes without a file: the key of the class whose file holds it, or None for a class that is top-level for the
     JVM. For example the module class Foo$ of a Scala object, or a stale class (#159, #206, #207, #213). No file of
     another class holds a top-level class. A key of a copy keeps its container root, and so does the key of its
-    parent (#107). top: the family of a key."""
+    parent (#107). top: the family of a key. A read that fails, for example an open with EMFILE, keeps nothing, so
+    the next plan reads again (#217)."""
     if held.names is None:
-        held.names = {}
-        for names in _family_entries(source).values():
-            for name in names:
+        names: dict[str, str] = {}
+        for entries in _family_entries(source).values():
+            for name in entries:
                 key = _held_key(name)
-                held.names.setdefault(name[: -len(".class")] if key in (held.copies or ()) else key, name)
+                names.setdefault(name[: -len(".class")] if key in (held.copies or ()) else key, name)
+        if not names:  # the archive could not be read (#217)
+            return
+        held.names = names
     parents = _class_parents(source, {_class_stem(family + ".class") for family in families})
+    if not parents and any(top(key) != key for key in held.names if top(key) in families):
+        return  # a good read gives a parent to each class with an outer class by name, so the read failed (#217)
     for family in families:
         held.parents[family] = {}
     for key, name in held.names.items():
@@ -1487,9 +1495,11 @@ class _FamilyPlan:
 
     new: dict[str, _HeldFile]  # the files of the output, by key
     chosen: dict[str, _HeldFile]  # key -> the file, held or new, that holds its class
-    drop: set[str]  # the held keys whose files a better file replaced
+    drop: set[str]  # the held keys whose files a file of this output replaced, by the rules of _plan_family (#214)
     spares: set[str]  # the other held keys that a chosen file nests: they wait until the family is done
     done: bool  # the files of the family can go out, and its outer class gets no more retries
+    keep: set[str]  # the spares that hold a class that no chosen file holds: they go out at the end (#210)
+    lost: frozenset[str]  # the classes that no chosen file and no kept spare holds (#210)
 
 
 def _plan_family(
@@ -1503,8 +1513,14 @@ def _plan_family(
     its engine nests in it (#208). No file of another class holds a class that is top-level for the JVM. From
     the outer class down, the file of the earlier engine holds a class, unless the file of this output and the
     files that it needs replace the files that go, as for one file (_replaces): a class that no file holds is a
-    loss, as a stub is. With replace=False, nothing replaces a held file. A class without a held file takes the
-    file of this output, also a stubbed or flagged one: it fills the gap.
+    loss, as a stub is. Below a class without a file, each class of the family is a loss too, unless a file below
+    holds it (#215). With replace=False, nothing replaces a held file. A class without a held file takes the
+    file of this output, also a stubbed or flagged one: it fills the gap. A held file that is not chosen goes when a
+    chosen file of this output replaced the held file of its class or of the nearest chosen class above it, except
+    a flagged file without a stub that an unchecked chosen file of another class nests (#99, #214), and except a
+    file that holds a class that no chosen file holds (#210). The other held files that are not chosen are spares.
+    A spare is kept when it holds a class that no chosen file holds, and the family is not done while such a class
+    is left (#210).
     """
     fresh = {id(f) for f in new.values()}
     memo: dict[str, dict[str, _HeldFile]] = {}
@@ -1512,6 +1528,12 @@ def _plan_family(
     units: dict[int, dict[str, list[str]]] = {}  # id of a peers set -> its units, made once
     unnested = {k for k, parent in parents.items() if parent is None}
     walks: dict[str, bool] = {}  # the memo of _keys_above
+    # all classes of the family: below a class without a file, each class is a gap unless a file holds it (#215);
+    # the files of one output share one peers set, so each set counts one time
+    every = frozenset(
+        parents.keys() | olds.keys() | new.keys() | {family}
+        | {k for p in {id(f.peers): f.peers for f in (*olds.values(), *new.values())}.values() for k in p}
+    ) - written
 
     def holding(key: str, f: _HeldFile) -> tuple[dict[str, _HeldFile], frozenset[str]]:
         """f holds key and the inner classes that it nests; the best files hold the inner classes of its peers.
@@ -1530,10 +1552,19 @@ def _plan_family(
             old, now = olds.get(key), new.get(key)
             if old is None and now is None:  # no file of this class: its inner classes take their own files
                 out: dict[str, _HeldFile] = {}
-                gaps = frozenset({key})
-                for k in _units((olds.keys() | new.keys() | unnested | {key}) - written, parents, walks).get(key, ()):
-                    out |= best(k)
-                    gaps |= lost[k]
+                found = {key}
+                if id(every) not in units:
+                    units[id(every)] = _units(every, parents, walks)
+                stack = [key]  # the classes without a file below key: a loop, not a frame for each class (#215)
+                while stack:
+                    for k in units[id(every)].get(stack.pop(), ()):
+                        if k in olds or k in new:
+                            out |= best(k)
+                            found |= lost[k]
+                        else:
+                            found.add(k)
+                            stack.append(k)
+                gaps = frozenset(found)
             elif old is None or now is None:
                 out, gaps = holding(key, old or now)
             else:
@@ -1553,21 +1584,35 @@ def _plan_family(
         """The chosen key whose file holds the class k: the nearest chosen key at k or above it."""
         return next((a for a in (k, *_keys_above(k, parents, walks)) if a in chosen), None)
 
+    def holds(k: str, g: str) -> bool:
+        """Does the held file of the spare k hold the class g: is k the nearest key at or above g that its engine
+        wrote apart (#210)?"""
+        peers = olds[k].peers
+        return next((a for a in (g, *_keys_above(g, parents, walks)) if a in peers or a in unnested), None) == k
+
     drop: set[str] = set()
     spares: set[str] = set()
     for k, f in olds.items():
         if chosen.get(k) is f:
             continue
         h = holder(k)
-        if h is not None and id(chosen[h]) in fresh and h in olds:
-            drop.add(k)  # a file of this output replaced the held file of its class or of an outer class
+        if h is not None and id(chosen[h]) in fresh and h in olds and not (h != k and (
+            (_is_flagged(f) and f.stub is None and _is_unchecked(chosen[h]))  # no flag for an unchecked file (#99)
+            or any(holds(k, g) for g in lost[family])  # the only body of a class that no chosen file holds (#210)
+        )):
+            drop.add(k)  # this output replaced the held file of its class or of the nearest chosen class above (#214)
         else:
-            spares.add(k)
-    done = family in chosen and not any(f.stub is not None or _is_flagged(f) for f in chosen.values()) and not any(
+            spares.add(k)  # the other held files that are not chosen wait until the family is done
+    done = family in chosen and not lost[family] and not any(
+        f.stub is not None or _is_flagged(f) for f in chosen.values()
+    ) and not any(
         _is_flagged(olds[k]) and olds[k].stub is None and (h := holder(k)) is not None and _is_unchecked(chosen[h])
         for k in spares
     )  # an unchecked file does not replace a flagged one (#99): then the family waits for a file that passes
-    return _FamilyPlan(new, chosen, drop, spares, done)
+
+    keep = {k for k in spares if any(holds(k, g) for g in lost[family])}
+    rest = frozenset(g for g in lost[family] if not any(holds(k, g) for k in keep))
+    return _FamilyPlan(new, chosen, drop, spares, done, keep, rest)
 
 
 def _apply_hold(
@@ -1579,10 +1624,17 @@ def _apply_hold(
     held: _Held,
     ctx: Ctx,
     empty: Collection[str] = (),
+    complete: bool = True,
 ) -> int:
     """Hold back the stubbed (#96) and flagged (#99) files of one output; returns the flagged count.
 
     empty: the rels of the empty files that _hold_output deleted; their classes count as written apart (#159).
+    complete: False for the output of a class retry of Vineflower, Fernflower, or JD that timed out. These engines
+    read the folder and can write an inner class apart after the file of its outer class, so a class with a held
+    file and no file in such an output can be a class that the engine did not reach: no file of the output nests it
+    (#212). CFR and Procyon get only the top-level classes of the folder, so they write an inner class apart only
+    when it is top-level for the JVM in the retry folder, for example an anonymous class that only a class of
+    another family names: a timeout between such files is not covered.
 
     Files match by _held_key; each copy of a class that the source has at two places keeps
     its container root in its key, so no copy replaces or deletes the other. A retry file
@@ -1592,11 +1644,14 @@ def _apply_hold(
     other, and a retry drops its copy of a class that an earlier output wrote, for example an
     inner class or a variant of a held class (#107).
     A held file gets no more retries when the next engine's file has the same first error, and
-    bytecode can cause this error legally (#108). A file of a Groovy class gets no more retries
+    bytecode can cause this error legally (#108). In a family that waits, only a held file with a
+    flag or a stub gets no more retries so, not a clean or unchecked one, and its first error goes
+    with it when a better file replaces it (#216). A file of a Groovy class gets no more retries
     when two engines in a row flag it: no engine writes compilable Java for the call-site and
     meta-class code of groovyc, and each engine gives a different first error for it (#101).
     A flagged or stubbed (#160) file of an inner class that the engine wrote apart from its outer
-    class holds its family: the files of the outer class and of its inner classes in the output. A
+    class holds its family: the files of the outer class and of its inner classes in the output. An
+    empty file of such a class holds its family too, as a stub does: no file holds its class (#210). A
     file of an inner class also holds its family when the output has no file of its outer class,
     for example when the outer class failed as a whole (#159). The family must be new: no
     earlier output wrote or held a file of it (#101). A held file of an outer class holds its
@@ -1605,11 +1660,16 @@ def _apply_hold(
     retry. In a family that waits, each class has one file: _plan_family chooses it, as for one
     file, from the held files and the files of the output (#159). A class that is top-level for the
     JVM (_read_parents) has no file of another class that holds it. The held files that a chosen
-    file nests wait as spares, unless a file of the output replaced the file of their class or of
-    an outer class. The family is done when the outer class has a file, no chosen file has a stub
-    or a flag, and no unchecked chosen file nests a flagged spare without a stub. Then the chosen
-    files go out, the spares go, and the outer class gets no more retries. Only a held file of an
-    inner class whose family does not wait still follows the rule of one file.
+    file nests wait as spares, unless a chosen file of the output replaced the held file of their
+    class or of the nearest chosen class above it. A held flagged file without a stub stays a spare
+    when the chosen file of another class that nests it is unchecked (#99, #214), and so does a held
+    file that holds a class that no chosen file holds (#210). The family is done when each class has
+    a file that holds it, no chosen file has a stub or a flag, and no unchecked chosen file nests a
+    flagged spare without a stub (#210). Then the chosen files go out, the spares go, and the outer
+    class gets no more retries. A spare that holds a class that no chosen file holds stays: if the
+    family is not done at the end of the chain, it goes out with the chosen files, and its class is
+    then in two files (#210). Only a held file of an inner class whose family does not wait still
+    follows the rule of one file.
     """
     if held.copies is None:
         held.copies = _copied_keys(source)
@@ -1640,6 +1700,7 @@ def _apply_hold(
         top(key) for _, _, key, stub, r in files
         if top(key) != key and (stub is not None or (r is not None and r.status == "flagged") or top(key) not in keys)
     }
+    waiting |= {top(k) for k in map(key_of, empty) if top(k) != k}  # an empty file of an inner class, as a stub (#210)
     if waiting:  # holds only a new family
         waiting -= {top(k) for k in held.files.keys() | held.written}
     # a clean file with the key of a stubbed or flagged file of the same output is written, so no family waits then
@@ -1656,6 +1717,7 @@ def _apply_hold(
         members.setdefault(top(key), set()).add(key)
     for rel in empty:  # the engine wrote the class apart, and the class failed as a whole (#96)
         members.setdefault(top(key_of(rel)), set()).add(key_of(rel))
+        held.empty.add(key_of(rel))
     peers = {family: frozenset(ks) for family, ks in members.items()}
     planned = {family for family in by_family if family in held.waiting or family in waiting}
     olds: dict[str, dict[str, _HeldFile]] = {family: {} for family in planned}  # their held files, read once
@@ -1665,6 +1727,9 @@ def _apply_hold(
                 olds[top(k)][k] = f
         if planned - held.parents.keys():  # all classes of the family, also the classes without a file (#213)
             _read_parents(source, planned - held.parents.keys(), held, top)
+    if not complete:  # an absent file does not show that a file of the output nests a held class (#212)
+        for family in planned:
+            peers[family] = peers[family] | frozenset(olds[family])
     plans: dict[str, _FamilyPlan] = {}
     for family in planned:
         new: dict[str, _HeldFile] = {}
@@ -1672,17 +1737,20 @@ def _apply_hold(
             if key not in held.written:
                 new.setdefault(key, _HeldFile(engine, rel, stub, r, peers[family]))
         plans[family] = plan = _plan_family(  # after Ctrl-C the check did not run or end, so replace=False (#112)
-            family, olds[family], new, held.written, held.parents[family], replace=not engines.PROCESSES.closed,
+            family, olds[family], new, held.written, held.parents.get(family, {}), replace=not engines.PROCESSES.closed,
         )
         for k in plan.drop | (plan.spares if plan.done else set()):
             (held.root / held.files.pop(k).path).unlink(missing_ok=True)
+            held.firsts.pop(k, None)  # its first error goes with the file (#216)
         if plan.done:  # its held files that stay go out at the end
             held.waiting.discard(family)
             waiting.discard(family)
             held.nests.pop(family, None)
+            held.lost.pop(family, None)
             held.settled.update(k for k, f in plan.chosen.items() if held.files.get(k) is f)
-        else:
-            held.nests[family] = plan.spares
+        else:  # a kept spare goes out at the end with the other held files (#210)
+            held.nests[family] = plan.spares - plan.keep
+            held.lost[family] = plan.lost
 
     def settle(key: str, result: check.FileResult) -> None:
         """Two engines in a row with the same error that bytecode can cause legally (#108)."""
@@ -1708,7 +1776,7 @@ def _apply_hold(
         held.written.add(key)
         written_now.add(key)
         if result is not None:
-            held.checks[key] = _HeldFile(engine, rel, None, result)
+            held.checks[rel] = _HeldFile(engine, rel, None, result)
 
     flagged = 0
     held_now: set[str] = set()
@@ -1716,13 +1784,17 @@ def _apply_hold(
     for p, rel, key, stub, result in files:
         is_flagged = result is not None and result.status == "flagged"
         flagged += is_flagged
-        if key in held_now:
-            continue  # another file of this output with the same key: keep both
+        if key in held_now:  # another file of this output with the same key: keep both, each with its check (#211)
+            if result is not None:
+                held.checks[rel] = _HeldFile(engine, rel, None, result)
+            continue
         if top(key) in plans and key not in held.written:  # a file of a family that waits (#159)
             plan = plans[top(key)]
             f = plan.new.get(key)
             if f is None or f.path != rel or plan.chosen.get(key) is not f:
-                if is_flagged and key in held.files:
+                if is_flagged and key in held.files and (  # a held flag or stub, not a passed file (#216)
+                    _is_flagged(held.files[key]) or held.files[key].stub is not None
+                ):
                     settle(key, result)
                 p.unlink()  # the held file of its class stays, or a chosen file nests its class
             elif plan.done:
@@ -1738,7 +1810,7 @@ def _apply_hold(
                 (held.root / old.path).unlink(missing_ok=True)
                 held.written.add(key)
                 if result is not None:
-                    held.checks[key] = _HeldFile(engine, rel, None, result)
+                    held.checks[rel] = _HeldFile(engine, rel, None, result)
             else:
                 if is_flagged:
                     settle(key, result)
@@ -1766,13 +1838,16 @@ def _first_error(result: check.FileResult) -> str:
 
 
 def _hold_output(
-    tree: Path, engine: str, artifact: Artifact, source: Path, ctx: Ctx, held: _Held, heap_mb: int | None
+    tree: Path, engine: str, artifact: Artifact, source: Path, ctx: Ctx, held: _Held, heap_mb: int | None,
+    complete: bool = True,
 ) -> tuple[list[stubs.Stub], int]:
     """The hold step of one engine output, before the writer copies it: (its stubs, flagged).
 
     Empty source files are no output (Fernflower writes one when a whole class fails),
-    so they go (#96), but the engine wrote their classes apart (#159). Then the stub scan and
-    the compile check decide what to hold.
+    so they go (#96), but the engine wrote their classes apart (#159). An empty file of an
+    inner class holds its family, as a stub does (#210). Then the stub scan and the compile
+    check decide what to hold. complete: False when a class retry of an engine that reads the
+    folder timed out (#212), see _apply_hold.
     """
     empty = []
     for p in list(tree.rglob("*")):
@@ -1783,7 +1858,7 @@ def _hold_output(
     results = _check_trees([(tree, artifact, source, held)], ctx, heap_mb, engine)
     flagged = _apply_hold(
         tree, source, {s.path: s for s in found}, results[0] if results is not None else None, engine, held, ctx,
-        empty,
+        empty, complete,
     )
     return found, flagged
 
@@ -1805,9 +1880,9 @@ def _finish_held(rel: str, ctx: Ctx, report: ArtifactReport, held: _Held) -> Non
             {"path": path(f.path), "engine": f.engine, "methods": f.stub.methods, "errors": list(f.stub.errors)}
             for f in ordered if f.stub is not None
         ]
-        for key, f in held.files.items():
+        for f in held.files.values():
             if f.result is not None:
-                held.checks[key] = f
+                held.checks[f.path] = f
     _drop(held.root)
     if ctx.checker is not None:
         done = sorted(held.checks.values(), key=lambda f: f.path)
@@ -2119,7 +2194,10 @@ def _retry_missing_classes(
                 if engines.PROCESSES.closed:  # Ctrl-C: no file of the killed retry goes out (#112)
                     report.attempts.append(_attempt(name, "class", res, res.java_files, [], heap))
                     break
-                found, flagged = _hold_output(dest, name, artifact, source, ctx, held, heap) if res.java_files > 0 else ([], 0)
+                found, flagged = _hold_output(  # only an engine that reads a folder writes inner classes apart (#212)
+                    dest, name, artifact, source, ctx, held, heap,
+                    complete=not res.timed_out or name not in engines.NATIVE_DIR_ENGINES,
+                ) if res.java_files > 0 else ([], 0)
                 report.attempts.append(_attempt(name, "class", res, res.java_files, found, heap, flagged))
                 if res.java_files > 0:
                     java, collisions = ctx.writer.add_tree(dest, artifact.rel)
@@ -2132,7 +2210,10 @@ def _retry_missing_classes(
                 _drop(dest)
     finally:
         _finish_held(artifact.rel, ctx, report, held)  # also when a retry raises: the held files are not lost
-    report.missing_classes = len(missing)
+    # an inner class with an empty engine file that no file of the output holds is missing too (#210); a class of
+    # META-INF/versions/N is no expected stem, so it does not count, as for a versions class that no engine writes
+    lost = {_strip_container(k) for ks in held.lost.values() for k in ks if k in held.empty}
+    report.missing_classes = len(missing | {k for k in lost if not k.startswith("META-INF/versions/")})
 
 
 def _decompile(artifact: Artifact, target: Path, ctx: Ctx, report: ArtifactReport) -> None:

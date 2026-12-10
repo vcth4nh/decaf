@@ -111,7 +111,9 @@ Typical flow:
 - **The ending block.** One line per artifact: `✓` complete, `!` partial, `✗` failed, with
   the source of its code: `(maven sources, org.jsoup:jsoup:1.17.2, cached)` or `(vineflower,
   4 classes)`. A Maven line can add `, 32 decompiled`: the engines wrote 32 classes that the
-  sources jar lacked, and `, 2 missing` counts the ones that no engine wrote. The artifact
+  sources jar lacked, and `, 2 missing` counts the ones that no engine wrote. `missing` can
+  also count an inner class with an empty engine file, so the `decompiled` number can be
+  lower by that count. The artifact
   still counts as Maven in the `Sources` line. `cached` appears only on a Maven line and
   means the sources jar came from the cache, not the network; a cached "no sources" verdict
   shows only in the report, as `sources_miss=cached verdict: …`. A decompiled line can end
@@ -130,7 +132,9 @@ Typical flow:
   also counts `package-info.java` files, so it can exceed `classes`. For Maven sources,
   `classes` counts the top-level classes of the binary too; `sources_gap` counts the classes
   that the sources jar lacks, the engines write them, and `missing_classes` counts the ones
-  that no engine wrote. A jar built without debug info gives names such as `var1`; that is
+  that no engine wrote. `missing_classes` also counts an inner class for which an engine
+  wrote an empty file (Fernflower does so when the class fails as a whole) and that no
+  output file holds. A jar built without debug info gives names such as `var1`; that is
   the bytecode, not a defect.
 
 ## Exit codes
