@@ -5657,7 +5657,7 @@ def test_the_engine_copy_of_a_normal_archive_has_each_entry_stored_with_its_attr
 
 
 def _unicode_path(raw: str, name: str) -> bytes:
-    """An Info-ZIP Unicode Path extra field: zipfile takes info.filename from it, info.orig_filename stays raw."""
+    """An Info-ZIP Unicode Path extra field for readers that support it."""
     import struct
     import zlib
 
@@ -5665,9 +5665,21 @@ def _unicode_path(raw: str, name: str) -> bytes:
     return struct.pack("<HHBL", 0x7075, 5 + len(text), 1, zlib.crc32(raw.encode())) + text
 
 
+@pytest.fixture
+def reads_unicode_path(tmp_path: Path) -> bool:
+    """Python 3.11's zipfile ignores the Unicode Path field. Probe the reader directly."""
+    probe = tmp_path / "probe.zip"
+    info = zipfile.ZipInfo("raw.txt")
+    info.extra = _unicode_path("raw.txt", "other.txt")
+    with zipfile.ZipFile(probe, "w") as zf:
+        zf.writestr(info, b"")
+    with zipfile.ZipFile(probe) as zf:
+        return zf.namelist() == ["other.txt"]
+
+
 @pytest.mark.class_names
-def test_each_name_of_an_entry_with_two_names_gets_the_tests_and_the_copy_has_the_raw_name(tmp_path: Path,
-                                                                                            class_file):
+def test_each_name_of_an_entry_with_two_names_gets_the_tests_and_the_copy_has_the_raw_name(
+        tmp_path: Path, class_file, reads_unicode_path):
     jar = tmp_path / "a.jar"
     with zipfile.ZipFile(jar, "w") as zf:
         for raw, name, data in [
@@ -5680,10 +5692,17 @@ def test_each_name_of_an_entry_with_two_names_gets_the_tests_and_the_copy_has_th
             info.extra = _unicode_path(raw, name)
             zf.writestr(info, data)
     with zipfile.ZipFile(jar) as zf:
-        assert [(i.orig_filename, i.filename) for i in zf.infolist()][0] == ("p/A.class", "../A.class")
+        first = zf.infolist()[0]
+        assert first.orig_filename == "p/A.class"
+        assert first.filename == ("../A.class" if reads_unicode_path else "p/A.class")
     copy, refused = _engine_copy(jar, tmp_path)
-    assert refused == ["p/A.class", "../B.class", "p/C.txt"]
-    assert _entries(copy) == [("p/D.class", class_file("p/D"))]
+    if reads_unicode_path:
+        assert refused == ["p/A.class", "../B.class", "p/C.txt"]
+        assert _entries(copy) == [("p/D.class", class_file("p/D"))]
+    else:
+        assert refused == ["../B.class"]
+        assert _entries(copy) == [("p/A.class", class_file("p/A")), ("p/C.txt", b"no class"),
+                                  ("p/D.class", class_file("p/D"))]
 
 
 @pytest.mark.class_names
@@ -6277,8 +6296,8 @@ def test_a_retry_tree_with_no_class_file_left_goes_at_once(tmp_path: Path, class
 
 
 @pytest.mark.class_names
-def test_a_nested_archive_works_by_its_zipfile_name_and_is_refused_by_either_name(tmp_path: Path, class_file,
-                                                                                    monkeypatch):
+def test_a_nested_archive_works_by_its_zipfile_name_and_is_refused_by_either_name(
+        tmp_path: Path, class_file, monkeypatch, reads_unicode_path):
     """On Windows, zipfile gives a raw name with backslashes as a name with /: the nested archive keeps its row. A
     raw name with a NUL is refused, though zipfile cuts it, and so is the zipfile name of an extra field. A good entry
     with the zipfile name of a refused entry gives no row either: the last entry of the name can be the refused one."""
@@ -6288,7 +6307,8 @@ def test_a_nested_archive_works_by_its_zipfile_name_and_is_refused_by_either_nam
     war = _raw_zip(tmp_path / "app.war", [(b"lib/dep.jar", dep), (b"lib/x.jar", dep), (b"lib/x.jar\0y", dep),
                                           (b"lib/u.jar", dep), (b"../v.jar", dep), (b"p/A.class", class_file("p/A"))],
                    extras={3: _unicode_path("lib/u.jar", "../u.jar"), 4: _unicode_path("../v.jar", "lib/v.jar")})
-    assert _outside_names(war) == ["lib/x.jar\0y", "lib/u.jar", "../v.jar"]
+    outside = ["lib/x.jar\0y", "lib/u.jar", "../v.jar"] if reads_unicode_path else ["lib/x.jar\0y", "../v.jar"]
+    assert _outside_names(war) == outside
     infolist = zipfile.ZipFile.infolist
     calls = []
 
@@ -6304,7 +6324,10 @@ def test_a_nested_archive_works_by_its_zipfile_name_and_is_refused_by_either_nam
     monkeypatch.setattr(zipfile.ZipFile, "infolist", windows_names)
     ctx = make_ctx(tmp_path, _names_runner())
     nested = _discover_nested(Artifact(war, "app.war", ArtifactKind.ARCHIVE), ctx)
-    assert [(a.rel, a.kind) for a in nested] == [("app.war!/lib/dep.jar", ArtifactKind.ARCHIVE)]
+    expected = [("app.war!/lib/dep.jar", ArtifactKind.ARCHIVE)]
+    if not reads_unicode_path:
+        expected.append(("app.war!/lib/u.jar", ArtifactKind.ARCHIVE))
+    assert [(a.rel, a.kind) for a in nested] == expected
 
 
 def _warned_run(tmp_path: Path, artifact: Artifact, **kw) -> tuple:
