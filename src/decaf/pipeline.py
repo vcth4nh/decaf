@@ -220,6 +220,8 @@ class MergeWriter:
         self._index: dict[str, tuple[tuple[bool, str, bool, str], str, str]] = {}
         # artifact rel -> {the path of a class file without .class: its root prefix}, only non-empty prefixes
         self._roots = roots or {}
+        # artifact rel -> the output paths of its files that another artifact's file replaced (#282)
+        self._dropped: dict[str, set[str]] = {}
 
     def _cut(self, sort_key: str, raw: str) -> str:
         """raw without the root prefix of the class file with its path; a path of no such class file stays."""
@@ -278,6 +280,8 @@ class MergeWriter:
                         self._index[key] = (rank, digest, existing[2])
                 elif rank < existing[0]:
                     entry = {"path": rel, "kept": sort_key, "dropped": existing[0][1]}
+                    if existing[0][1] != sort_key:  # another artifact's file goes: its row loses its entries (#282)
+                        self._dropped.setdefault(existing[0][1], set()).add(existing[2])
                     if existing[2] != rel:
                         entry["dropped_path"] = existing[2]
                         (self.root / existing[2]).unlink(missing_ok=True)
@@ -290,12 +294,19 @@ class MergeWriter:
                     target.write_bytes(content)
                 else:
                     entry = {"path": existing[2], "kept": existing[0][1], "dropped": sort_key}
+                    if existing[0][1] != sort_key:  # this file loses to another artifact (#282)
+                        self._dropped.setdefault(sort_key, set()).add(rel)
                     if existing[2] != rel:
                         entry["dropped_path"] = rel
                     if sort_key == existing[0][1] and raw != existing[0][3]:
                         entry |= {"kept_file": existing[0][3], "dropped_file": raw}
                     collisions.append(entry)
         return java, collisions
+
+    def dropped(self, sort_key: str) -> set[str]:
+        """The output paths of the files of sort_key that another artifact's file replaced (#282)."""
+        with self._lock:
+            return set(self._dropped.get(sort_key, ()))
 
     def add_resources(self, archive: Path, rel: str, *, include_sources: bool = False) -> tuple[int, int]:
         return 0, len(_resource_members(archive, include_sources))
@@ -339,6 +350,10 @@ class MirrorWriter:
     def out_path(self, rel: str, raw: str) -> str:
         """The path below the artifact folder of an engine file: the engine path (#174)."""
         return raw
+
+    def dropped(self, rel: str) -> set[str]:
+        """Each artifact has its own folder: no file of one artifact loses to another (#282)."""
+        return set()
 
     def add_tree(
         self, tree: Path, rel: str, suffixes: tuple[str, ...] = SOURCE_SUFFIXES, *, published: bool = False
@@ -1876,24 +1891,42 @@ def _finish_held(rel: str, ctx: Ctx, report: ArtifactReport, held: _Held) -> Non
         report.java_files += java
         report.collisions += collisions
         ordered = sorted(held.files.values(), key=lambda f: f.path)
-        report.stubs = [
-            {"path": path(f.path), "engine": f.engine, "methods": f.stub.methods, "errors": list(f.stub.errors)}
-            for f in ordered if f.stub is not None
-        ]
+        report._stub_files = [(path(f.path), f) for f in ordered if f.stub is not None]
         for f in held.files.values():
             if f.result is not None:
                 held.checks[f.path] = f
+    else:
+        report._stub_files = []
     _drop(held.root)
     if ctx.checker is not None:
         done = sorted(held.checks.values(), key=lambda f: f.path)
-        report.flagged = [_check_entry(f, path(f.path)) for f in done if f.result.status == "flagged"]
-        report.noted = [_check_entry(f, path(f.path)) for f in done if f.result.status == "noted"]
-        report.unchecked = [
-            {"path": path(f.path), "engine": f.engine, "reason": f.result.reason,
-             "needs_java": f.result.needs_java, "first": f.result.first}
-            for f in done if f.result.status == "unchecked"
+        report._check_files = [(path(f.path), f) for f in done]
+    _set_entries(report, ctx.writer.dropped(rel))
+
+
+def _set_entries(report: ArtifactReport, lost: set[str]) -> None:
+    """The stub and check entries of a row, less the files that lost a collision (#282).
+
+    _finish_held keeps the row's files on the report; run() calls this again at the end with the files
+    that a later artifact replaced, after the row of an earlier artifact is final.
+    """
+    stubs = getattr(report, "_stub_files", None)
+    if stubs is not None:
+        report.stubs = [
+            {"path": p, "engine": f.engine, "methods": f.stub.methods, "errors": list(f.stub.errors)}
+            for p, f in stubs if p not in lost
         ]
-        report.check = check.summary([f.result for f in done])
+    checks = getattr(report, "_check_files", None)
+    if checks is not None:
+        kept = [(p, f) for p, f in checks if p not in lost]
+        report.flagged = [_check_entry(f, p) for p, f in kept if f.result.status == "flagged"]
+        report.noted = [_check_entry(f, p) for p, f in kept if f.result.status == "noted"]
+        report.unchecked = [
+            {"path": p, "engine": f.engine, "reason": f.result.reason,
+             "needs_java": f.result.needs_java, "first": f.result.first}
+            for p, f in kept if f.result.status == "unchecked"
+        ]
+        report.check = check.summary([f.result for _, f in kept])
 
 
 def _check_entry(f: _HeldFile, path: str) -> dict:
@@ -2979,6 +3012,7 @@ def run(
     interrupted = False
     aborted = False  # an error other than Ctrl-C ended the run (#112)
     reports: list[ArtifactReport] = []
+    writer: MergeWriter | MirrorWriter | None = None
     chain: list[str] = []
     javac_path: Path | None = None
     tmp_root = Path(tempfile.mkdtemp(prefix="decaf-"))
@@ -3062,7 +3096,6 @@ def run(
                         input_group += tree_roots[a.path]
                     elif a.kind is ArtifactKind.ARCHIVE:
                         input_group.append(a.path)
-            writer: MergeWriter | MirrorWriter
             if settings.mirror:
                 writer = MirrorWriter(settings.output, resources=settings.resources)
             else:
@@ -3252,6 +3285,9 @@ def run(
         finally:
             # Write the report even if a second Ctrl-C lands during teardown,
             # so partial results survive.
+            if writer is not None:
+                for r in reports:  # a file of an earlier row that a later artifact replaced (#282)
+                    _set_entries(r, writer.dropped(r.rel))
             reports.sort(key=lambda r: r.rel)
             totals = compute_totals(reports)
             status = (

@@ -2904,6 +2904,105 @@ def test_run_merge_keeps_an_input_sources_jar_over_a_decompiled_file_of_an_earli
     ]
 
 
+def _merge_loser_engine(spec, jar_path, target, dest, timeout, java="java", cpu_budget=None):
+    """Fake engine: the A.class entry of the jar says WIN or LOSE. The loser writes a flagged, a noted,
+    an unchecked, and a stub plus unchecked file; the winner writes clean files."""
+    with zipfile.ZipFile(target) as zf:
+        loser = zf.read("com/x/A.class") == b"LOSE"
+    files = {
+        "com/x/A.java": "// FLAG (lose)\nclass A {}" if loser else "class A {}",
+        "com/x/B.java": "// NOTE (lose)\nclass B {}" if loser else "class B {}",
+        "com/x/C.java": "// ENV (lose)\nclass C {}" if loser else "class C {}",
+        "com/x/D.java": "// $VF: Couldn't be decompiled\n// ENV (lose)\nclass D {}" if loser else "class D {}",
+    }
+    for rel, text in files.items():
+        out = Path(dest) / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+    return EngineResult(spec.name, 0, False, len(files), "")
+
+
+def _entry_kind_checker(jobs, *, timeout, cpu_budget):
+    """Fake check: FLAG (name error), NOTE (type error), ENV (absent classes), else clean."""
+    out = []
+    for job in jobs:
+        results = []
+        for f in job.files:
+            text = Path(f).read_text()
+            if "// FLAG" in text:
+                results.append(check.FileResult("flagged", kinds=("name",), errors=1, first="1: x", messages=("1: x",)))
+            elif "// NOTE" in text:
+                results.append(check.FileResult("noted", kinds=("type",), errors=1, first="1: y", messages=("1: y",)))
+            elif "// ENV" in text:
+                results.append(check.unchecked("absent classes", first="1: z"))
+            else:
+                results.append(check.FileResult("clean"))
+        out.append(results)
+    return out
+
+
+def test_run_merge_row_drops_the_entries_of_a_file_that_lost_a_collision(fake_env, make_jar, tmp_path: Path):
+    """#282: a decompiled file that loses a --merge collision is not in the output, so its row must not
+    list its unchecked, noted, flagged, or stub entries, nor count them in its check."""
+    input_dir = tmp_path / "in"
+    classes = ("com/x/A.class", "com/x/B.class", "com/x/C.class", "com/x/D.class")
+    make_jar("a.jar", {c: b"WIN" for c in classes}, base=input_dir)
+    make_jar("b.jar", {c: b"LOSE" for c in classes}, base=input_dir)
+    out = tmp_path / "out"
+    report = run(
+        Settings(input=input_dir, output=out, maven=False, mirror=False, jobs=1, fallback=False),
+        runner=_merge_loser_engine, checker=_entry_kind_checker,
+    )
+    rows = {r.rel: r for r in report.artifacts}
+    keep, lose = rows["a.jar"], rows["b.jar"]
+    assert sorted((c["path"], c["kept"], c["dropped"]) for r in report.artifacts for c in r.collisions) == [
+        (p, "a.jar", "b.jar") for p in ("com/x/A.java", "com/x/B.java", "com/x/C.java", "com/x/D.java")
+    ]
+    assert (out / "src/com/x/A.java").read_text() == "class A {}"
+    assert (lose.unchecked, lose.noted, lose.flagged, lose.stubs) == ([], [], [], [])
+    assert lose.check["checked"] == lose.check["flagged"] == lose.check["noted"] == lose.check["unchecked"] == 0
+    assert keep.check["checked"] == 4 and keep.check["flagged"] == keep.check["noted"] == keep.check["unchecked"] == 0
+    assert report.totals["stubbed_classes"] == 0
+    assert (report.totals["flagged_files"], report.totals["noted_files"], report.totals["unchecked_files"]) == (0, 0, 0)
+
+
+def test_run_merge_row_drops_entries_when_a_later_artifact_replaces_its_files(fake_env, make_jar, tmp_path: Path):
+    """#282: a row final before a later artifact's file replaces its own must drop its entries too."""
+    input_dir = tmp_path / "in"
+    classes = ("com/x/A.class", "com/x/B.class", "com/x/C.class", "com/x/D.class")
+    make_jar("a.jar", {c: b"WIN" for c in classes}, base=input_dir)
+    make_jar("b.jar", {c: b"LOSE" for c in classes}, base=input_dir)
+    b_done = threading.Event()
+
+    def engine(spec, jar_path, target, dest, timeout, java="java", cpu_budget=None):
+        res = _merge_loser_engine(spec, jar_path, target, dest, timeout, java=java, cpu_budget=cpu_budget)
+        with zipfile.ZipFile(target) as zf:
+            if zf.read("com/x/A.class") == b"LOSE":
+                b_done.set()
+        return res
+
+    def resolver(jar_path, repos, client, cache_dir, **kw):
+        if Path(jar_path).name == "a.jar":
+            b_done.wait(10)  # b.jar writes its files and its row is final first
+        return Resolution(miss="no pom.properties; 0 candidates")
+
+    out = tmp_path / "out"
+    report = run(
+        Settings(input=input_dir, output=out, mirror=False, jobs=1, fallback=False, maven=True),
+        runner=engine, checker=_entry_kind_checker, resolver=resolver,
+    )
+    rows = {r.rel: r for r in report.artifacts}
+    keep, lose = rows["a.jar"], rows["b.jar"]
+    assert (keep.method, lose.method) == ("vineflower", "vineflower")
+    assert (out / "src/com/x/A.java").read_text() == "class A {}"
+    assert sorted((c["path"], c["kept"], c["dropped"]) for r in report.artifacts for c in r.collisions) == [
+        (p, "a.jar", "b.jar") for p in ("com/x/A.java", "com/x/B.java", "com/x/C.java", "com/x/D.java")
+    ]
+    assert (lose.unchecked, lose.noted, lose.flagged, lose.stubs) == ([], [], [], [])
+    assert lose.check["checked"] == lose.check["flagged"] == lose.check["noted"] == lose.check["unchecked"] == 0
+    assert keep.check["checked"] == 4
+
+
 @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions as non-root")
 def test_run_unwritable_output_is_a_clean_error(fake_env, make_jar, tmp_path: Path):
     input_dir = tmp_path / "in"
