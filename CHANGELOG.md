@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- With `--merge`, a row kept the `unchecked`, `noted`, `flagged`, and `stubs` entries of a file that lost a
+  collision, and counted it in the row check, though the file at that path in the output is another artifact's
+  file. The row now drops the entries and the check count of each file that another artifact's file replaced,
+  also when the other artifact wrote its file after the row ended (#282).
+
 ## [1.13.0] - 2026-12-11
 
 ### Fixed
