@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 import decaf.scanner as scanner
+from decaf.pipeline import MergeWriter, _resource_members, produced_stems
 
 from decaf.scanner import (
     Artifact,
@@ -318,3 +319,24 @@ def test_safe_extract_zip_raises_a_disk_error(make_jar, tmp_path: Path, monkeypa
     monkeypatch.setattr(scanner.shutil, "copyfileobj", full)
     with pytest.raises(OSError):
         safe_extract_zip(jar, tmp_path / "out", failed=[])
+
+
+@pytest.mark.parametrize("suffix", [".JAVA", ".Kt"])
+def test_mixed_case_source_suffixes(tmp_path: Path, suffix: str):
+    archive = tmp_path / "sources.jar"
+    name = f"p/Example{suffix}"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(name, "class Example {}")
+        zf.writestr("notes.txt", "notes")
+
+    assert classify_zip(archive) == ArtifactKind.SOURCES_JAR
+    assert _resource_members(archive, include_sources=False) == ["notes.txt"]
+    assert _resource_members(archive, include_sources=True) == [name, "notes.txt"]
+    dest = tmp_path / "src"
+    safe_extract_zip(archive, dest)
+    assert produced_stems(dest) == {"p/Example"}
+
+    merged = tmp_path / "merged"
+    count, collisions = MergeWriter(merged).add_tree(dest, archive.name, published=True)
+    assert count == 1 and not collisions
+    assert (merged / name).read_text() == "class Example {}"

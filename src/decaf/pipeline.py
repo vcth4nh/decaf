@@ -190,7 +190,7 @@ def _resource_members(archive: Path, include_sources: bool) -> list[str]:
                 if not n.endswith("/")
                 and not n.endswith(".class")
                 and PurePosixPath(n).suffix.lower() not in ARCHIVE_EXTS
-                and not n.endswith(excluded)
+                and not n.lower().endswith(excluded)
             ]
     except (zipfile.BadZipFile, OSError):
         return []
@@ -586,7 +586,7 @@ def produced_stems(dest: Path) -> set[str]:
     return {
         normalize_java_rel(p.relative_to(dest).as_posix())[: -len(p.suffix)]
         for p in dest.rglob("*")
-        if p.is_file() and p.suffix in SOURCE_SUFFIXES
+        if p.is_file() and p.suffix.lower() in SOURCE_SUFFIXES
     }
 
 
@@ -2142,7 +2142,7 @@ def _run_engine(ctx: Ctx, spec: engines.EngineSpec, jar: Path, target: Path, des
     return engines.EngineResult(
         spec.name, next((r.returncode for r in results if r.returncode), 0),
         timed_out or any(r.timed_out for r in results),
-        sum(1 for p in dest.rglob("*") if p.is_file() and p.suffix in SOURCE_SUFFIXES),
+        sum(1 for p in dest.rglob("*") if p.is_file() and p.suffix.lower() in SOURCE_SUFFIXES),
         "\n".join(tails)[-2000:], max(peaks, default=None), any(r.out_of_memory for r in results),
     )
 
@@ -2628,7 +2628,7 @@ def _watch_batch(
             while not stop.wait(interval):
                 produced: dict[int, set[str]] = {i: set() for i in range(k)}
                 for p in dest.rglob("*"):
-                    if not p.is_file() or p.suffix not in SOURCE_SUFFIXES:
+                    if not p.is_file() or p.suffix.lower() not in SOURCE_SUFFIXES:
                         continue
                     stem = normalize_java_rel(p.relative_to(dest).as_posix())[: -len(p.suffix)]
                     i = _owner_index(stem, owners)
@@ -2748,7 +2748,7 @@ def _decompile_batch_copies(
     try:
         if res.returncode == 0 and not res.timed_out:
             for p in sorted(dest.rglob("*")):
-                if not p.is_file() or p.suffix not in SOURCE_SUFFIXES:
+                if not p.is_file() or p.suffix.lower() not in SOURCE_SUFFIXES:
                     continue
                 rel = p.relative_to(dest).as_posix()
                 stem = normalize_java_rel(rel)[: -len(p.suffix)]
