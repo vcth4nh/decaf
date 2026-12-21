@@ -540,7 +540,7 @@ def run_engine(
                            heap_mb=heap_mb)
     _unpack_emitted_archives(dest)
     result.java_files = sum(
-        1 for p in dest.rglob("*") if p.is_file() and p.suffix in SOURCE_SUFFIXES
+        1 for p in dest.rglob("*") if p.is_file() and p.suffix.lower() in SOURCE_SUFFIXES
     )
     return result
 
@@ -651,7 +651,7 @@ def run_engine_batch(
     result = _exec_command(spec, cmd, timeout, None)
     _unpack_emitted_archives(dest)
     result.java_files = sum(
-        1 for p in dest.rglob("*") if p.is_file() and p.suffix in SOURCE_SUFFIXES
+        1 for p in dest.rglob("*") if p.is_file() and p.suffix.lower() in SOURCE_SUFFIXES
     )
     return result
 

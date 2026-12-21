@@ -192,6 +192,18 @@ def test_run_engine_timeout_kills_group(tmp_path: Path, monkeypatch):
     assert time.monotonic() - start < 10
 
 
+def test_run_engine_counts_mixed_case_sources(tmp_path: Path, monkeypatch):
+    script = (
+        "from pathlib import Path\n"
+        "for name in ('A.JAVA', 'B.Kt', 'notes.txt'):\n"
+        "    (Path(r'{dest}') / name).write_text('example')\n"
+    )
+    monkeypatch.setattr(engines, "build_command", _fake_build(script))
+    result = run_engine(ENGINES["cfr"], JAR, tmp_path / "in.jar", tmp_path / "out", timeout=30)
+    assert result.returncode == 0
+    assert result.java_files == 2
+
+
 def test_run_engine_unpacks_emitted_archive(tmp_path: Path, monkeypatch):
     script = (
         "import pathlib, zipfile\n"

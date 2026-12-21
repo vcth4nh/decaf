@@ -58,7 +58,7 @@ def _read_names(path: Path) -> list[str] | None:
 def _classify_names(names: list[str]) -> ArtifactKind:
     if any(n.endswith(".class") for n in names):
         return ArtifactKind.ARCHIVE
-    if any(n.endswith(SOURCE_SUFFIXES) for n in names):
+    if any(n.lower().endswith(SOURCE_SUFFIXES) for n in names):
         return ArtifactKind.SOURCES_JAR
     return ArtifactKind.RESOURCE_ONLY
 
