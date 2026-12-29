@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import shutil
 import zipfile
 import zlib
@@ -178,7 +179,7 @@ def safe_extract_zip(
 
     An entry whose names fail names_stay is skipped first, as the row of the archive counts it as refused, and so is
     each other entry with its zipfile name; then the path of each entry must resolve below dest on this OS. An entry
-    that cannot be read is skipped, and its name goes to failed (#109).
+    that cannot be read or whose name the filesystem rejects is skipped and listed in failed.
     Of two entries with one name, the last one decides, as in Java.
     A disk error, for example a full disk, still raises.
     """
@@ -203,10 +204,19 @@ def safe_extract_zip(
                 ok = False
             if not ok:
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
             try:
-                with zf.open(info) as src, open(target, "wb") as out:
-                    shutil.copyfileobj(src, out)
+                with zf.open(info) as src:
+                    try:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        out = open(target, "wb")
+                    except OSError as exc:
+                        if exc.errno not in (errno.ENAMETOOLONG, errno.EINVAL):
+                            raise
+                        if failed is not None and name not in failed:
+                            failed.append(name)
+                        continue
+                    with out:
+                        shutil.copyfileobj(src, out)
             except ZIP_ERRORS as exc:
                 if isinstance(exc, OSError) and exc.errno is not None:
                     raise  # the disk, not the entry
