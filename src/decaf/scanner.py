@@ -223,6 +223,8 @@ def safe_extract_zip(
 def copy_class_tree(root: Path, dest: Path) -> int:
     count = 0
     for p in sorted(root.rglob("*.class")):
+        if not p.is_file():
+            continue
         target = dest / p.relative_to(root)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(p, target)
